@@ -551,19 +551,22 @@ class TestExponentialMatrices:
 
     @pytest.mark.parametrize("func", [move_exp_nancorrmatrix, move_exp_nancovmatrix])
     def test_min_weight(self, func):
-        """Test min_weight parameter."""
+        """Output is NaN until the accumulated weight reaches `min_weight`."""
         # Exponential moving functions expect (obs, vars) format
         data = np.array([[1, 2], [2, 4], [3, 6], [4, 8]], dtype=np.float64)
-        alpha = 0.1  # Low alpha means slow buildup of weight
+        # With alpha=0.1 the weight after row t is 1 - 0.9 ** (t + 1): 0.1, 0.19,
+        # 0.271, 0.344. A min_weight of 0.3 falls between the last two rows.
+        alpha = 0.1
 
-        # High min_weight should produce more NaNs initially
-        result_high = func(data, alpha=alpha, min_weight=0.8)
         result_low = func(data, alpha=alpha, min_weight=0.1)
+        result_mid = func(data, alpha=alpha, min_weight=0.3)
+        result_high = func(data, alpha=alpha, min_weight=0.8)
 
-        # Check that high min_weight produces more NaNs initially
-        nan_count_high = np.sum(np.isnan(result_high[0]))
-        nan_count_low = np.sum(np.isnan(result_low[0]))
-        assert nan_count_high >= nan_count_low
+        # Row 0 is a single observation, so it's undefined whatever the weight.
+        assert np.all(np.isfinite(result_low[1:]))
+        assert np.all(np.isnan(result_mid[:3]))
+        assert np.all(np.isfinite(result_mid[3]))
+        assert np.all(np.isnan(result_high))
 
     @pytest.mark.parametrize("func", [move_exp_nancorrmatrix, move_exp_nancovmatrix])
     def test_different_alphas(self, func):
