@@ -79,6 +79,27 @@ def test_move_exp_min_weight(func):
     assert result == expected
 
 
+@pytest.mark.parametrize("func", [move_exp_nancorr, move_exp_nancov])
+def test_move_exp_pairwise_min_weight(func):
+    """Output is NaN until the weight of complete pairs reaches `min_weight`."""
+    a1 = np.array([1.0, 2.0, 3.0, 4.0, 5.0])
+    a2 = np.array([2.0, 4.0, np.nan, 7.0, 11.0])
+    # With alpha=0.1 the weight decays by 0.9 each row and gains 0.1 only on a
+    # complete pair, so row 2 adds nothing: 0.1, 0.19, 0.171, 0.2539, 0.32851.
+    # Row 0 is a single observation, so it's undefined whatever the weight.
+    alpha = 0.1
+
+    result = func(a1, a2, alpha=alpha, min_weight=0.18)
+    assert np.isnan(result[[0, 2]]).all()
+    assert np.isfinite(result[[1, 3, 4]]).all()
+
+    result = func(a1, a2, alpha=alpha, min_weight=0.3)
+    assert np.isnan(result[:4]).all()
+    assert np.isfinite(result[4])
+
+    assert np.isnan(func(a1, a2, alpha=alpha, min_weight=0.8)).all()
+
+
 @pytest.mark.parametrize("shape", [(10,), (200,)], indirect=True)
 @pytest.mark.parametrize("alpha", [0.1, 0.5, 0.9])
 @pytest.mark.parametrize("test_nans", [True, False])
