@@ -456,20 +456,25 @@ def test_nanquantile_empty_tuple_axis(quantiles):
     )
 
 
-@pytest.mark.parametrize("func, comp_func", [(nanmax, np.nanmax), (nanmin, np.nanmin)])
+@pytest.mark.parametrize("func", [nanmax, nanmin])
 @pytest.mark.parametrize(
     "values", [[-0.0, 0.0], [0.0, -0.0], [np.nan, -0.0, 0.0], [np.nan, 0.0, -0.0]]
 )
-def test_signed_zero_ties(func, comp_func, values):
-    # Equal values keep the first occurrence, matching NumPy, so the sign of a
-    # zero tie follows the input order.
+def test_signed_zero_ties(func, values):
+    # Equal values keep the first occurrence, so the sign of a zero tie follows
+    # the input order. NumPy's own result here varies by version and platform, so
+    # the expectation is stated directly rather than compared against NumPy.
+    first_zero_negative = np.signbit(next(v for v in values if not np.isnan(v)))
     arr = np.array(values)
     result = func(arr)
-    expected = comp_func(arr)
-    assert result == expected
-    assert np.signbit(result) == np.signbit(expected)
+    assert result == 0
+    assert np.signbit(result) == first_zero_negative
 
     arr2d = np.array([values, values[::-1]])
-    result2d = func(arr2d, axis=1)
-    expected2d = comp_func(arr2d, axis=1)
-    assert_array_equal(np.signbit(result2d), np.signbit(expected2d))
+    first_zero_negative_reversed = np.signbit(
+        next(v for v in values[::-1] if not np.isnan(v))
+    )
+    assert_array_equal(
+        np.signbit(func(arr2d, axis=1)),
+        [first_zero_negative, first_zero_negative_reversed],
+    )
