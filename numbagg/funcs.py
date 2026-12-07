@@ -317,40 +317,42 @@ def nanquantile(
 @ndfill.wrap()
 def bfill(a: NumericArrayT, limit: int, out: NumericArrayT) -> None:
     """Backward fill missing values."""
-    lives_remaining = 0
+    # Start below zero so leading gaps, with no value to fill from, stay NaN.
+    lives_remaining = -1
     current = a.dtype.type(0)
     # Ugly `range` expression, but can't do 'enumerate(reversed(a))', and adding a
     # `list` will cause a copy.
     for i in range(len(a) - 1, -1, -1):
         val = a[i]
         if np.isnan(val):  # Always False for integers, True for float NaN
-            if lives_remaining > 0:
-                out[i] = current
-                lives_remaining -= 1
-            else:
-                out[i] = np.nan
+            lives_remaining -= 1
         else:
             lives_remaining = limit
             current = val
-            out[i] = val
+        # A single unconditional write keeps the loop branch-light; `current` stays in
+        # the input dtype so observed integers are written exactly.
+        out[i] = current
+        if lives_remaining < 0:
+            out[i] = np.nan
 
 
 @ndfill.wrap()
 def ffill(a: NumericArrayT, limit: int, out: NumericArrayT) -> None:
     """Forward fill missing values."""
-    lives_remaining = 0
+    # Start below zero so leading gaps, with no value to fill from, stay NaN.
+    lives_remaining = -1
     current = a.dtype.type(0)
     for i, val in enumerate(a):
         if np.isnan(val):  # Always False for integers, True for float NaN
-            if lives_remaining > 0:
-                out[i] = current
-                lives_remaining -= 1
-            else:
-                out[i] = np.nan
+            lives_remaining -= 1
         else:
             lives_remaining = limit
             current = val
-            out[i] = val
+        # A single unconditional write keeps the loop branch-light; `current` stays in
+        # the input dtype so observed integers are written exactly.
+        out[i] = current
+        if lives_remaining < 0:
+            out[i] = np.nan
 
 
 count = nancount
