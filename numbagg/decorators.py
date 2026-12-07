@@ -119,7 +119,7 @@ class NumbaBase:
         self.__signature__ = inspect.signature(self.__call__)
 
     def __repr__(self) -> str:
-        return f"numbagg.{self.__name__}"  # ty:ignore[unresolved-attribute]
+        return f"numbagg.{self.__name__}"  # ty:ignore[missing-attribute]
 
     @classmethod
     def wrap(cls: type[T], *args, **kwargs) -> Callable[..., T]:
@@ -351,7 +351,7 @@ class ndmoveexp(NumbaBaseSimple):
     Exponential moving window function.
 
     `alpha` supports either:
-    - a scalar (similar to pandas)
+    - a scalar (similar to pandas), including a 0-d array
     - a 1D array with the same length as the core dimension on the main array(s)
     - an ND array with the same shape as the main array(s)
 
@@ -387,13 +387,28 @@ class ndmoveexp(NumbaBaseSimple):
             raise ValueError(f"Only one axis can be passed to {self.func}; got {axis}")
         (axis,) = axis_tuple
 
-        if not isinstance(alpha, np.ndarray):
-            alpha = np.broadcast_to(alpha, arr[0].shape[axis])
-            alpha_axis = -1
-        elif alpha.ndim == 1:
+        # `alpha` and `min_weight` parameterize the decay; like `window` on the
+        # windowed functions they describe the operation rather than the data, so
+        # they shouldn't decide the output dtype. But both reach the gufunc as full
+        # operands, so a float64 one — which is what `np.broadcast_to` on a Python
+        # float, `np.full(n, 0.2)` and `np.float64(0.5)` all are — selects the
+        # float64 loop and returns float64 even for float32 input, unlike every
+        # non-exponential moving function. Materialize both in the dtype the input
+        # arrays themselves promote to. Promoting the dtypes rather than the arrays
+        # keeps a non-array input failing on `arr` itself. `np.asarray` rather than
+        # `float` on `min_weight` because it's the cast we need and nothing more:
+        # `min_weight` has no core dimension, so an array of it broadcasts over the
+        # leading dimensions, and `float` would newly reject that.
+        dtype = np.result_type(*(a.dtype for a in arr), np.float32)
+        min_weight_arr = np.asarray(min_weight, dtype=dtype)
+
+        # A 0-d array is a scalar, as it is to numpy.
+        if not isinstance(alpha, np.ndarray) or alpha.ndim == 0:
+            alpha = np.broadcast_to(np.asarray(alpha, dtype=dtype), arr[0].shape[axis])
             alpha_axis = -1
         else:
-            alpha_axis = axis
+            alpha = alpha.astype(dtype, copy=False)
+            alpha_axis = -1 if alpha.ndim == 1 else axis
 
         # Axes is `axis` for each array (most often just one array), and then either
         # `-1` or `axis` for alphas, depending on whether a full array was passed or not.
@@ -403,7 +418,7 @@ class ndmoveexp(NumbaBaseSimple):
         # their correct handling in our tests.
         with np.errstate(invalid="ignore", divide="ignore"):
             gufunc = self.gufunc(target=self.target)
-            return gufunc(*arr, alpha, min_weight, axes=axes, **kwargs)
+            return gufunc(*arr, alpha, min_weight_arr, axes=axes, **kwargs)
 
 
 class ndfill(NumbaBase):
@@ -605,9 +620,23 @@ class groupndreduce(NumbaBase):
                 )
             values = values.astype(np.int32)
 
+        # `int` so that a label at the dtype's maximum doesn't overflow the add. Empty
+        # labels observe no group, so they stand in for a largest label of -1 rather
+        # than tripping `np.max`'s zero-size error.
+        max_label = int(np.max(labels)) if labels.size else -1
         if num_labels is None:
-            # `int` so that a label at the dtype's maximum doesn't overflow the add.
-            num_labels = int(np.max(labels)) + 1
+            num_labels = max_label + 1
+        else:
+            # The grouped functions index `out[label]` directly, and numba's nopython
+            # mode adds no bounds check, so a label at or past `num_labels` writes
+            # past the end of the result array. That corrupts unrelated memory and
+            # still returns, so the caller sees a plausible-looking wrong answer
+            # rather than an error. The max above is what makes it detectable.
+            if max_label >= num_labels:
+                raise ValueError(
+                    f"num_labels ({num_labels}) must be greater than the largest "
+                    f"label ({max_label})"
+                )
 
         target = self.target
 
@@ -822,15 +851,14 @@ class ndquantile(NumbaBase):
         **kwargs,
     ) -> NDArray[np.float64]:
         # Gufunc doesn't support a 0-len dimension for quantiles, so we need to make and
-        # then remove a dummy axis.
-        if not isinstance(quantiles, Iterable):
-            squeeze = True
-            quantiles = [quantiles]
-        else:
-            squeeze = False
+        # then remove a dummy axis. A 0-d array counts as a scalar, as in numpy.
         quantiles = np.asarray(quantiles)
+        squeeze = quantiles.ndim == 0
+        quantiles = np.atleast_1d(quantiles)
 
-        if any(quantiles < 0) or any(quantiles > 1):
+        # Written so that a NaN quantile fails the check, rather than passing both of
+        # `< 0` and `> 1`.
+        if not np.all((quantiles >= 0) & (quantiles <= 1)):
             raise ValueError(
                 f"quantiles must be in the range [0, 1], inclusive. Got {quantiles}."
             )
@@ -1062,13 +1090,21 @@ class ndmoveexpmatrix(NumbaBase):
         # No axis parameter - dimensions are fixed for consistency
         # obs_axis=-2 (preserved as time dimension), vars_axis=-1 (duplicated to matrix dims)
 
-        # Handle alpha parameter - broadcast to observations dimension (second-to-last)
-        if not isinstance(alpha, np.ndarray):
-            alpha = np.broadcast_to(alpha, a.shape[-2])
+        # Handle alpha parameter - broadcast to observations dimension (second-to-last).
+        # See the matching note in `ndmoveexp.__call__`: `alpha` and `min_weight` are
+        # operands as far as loop selection is concerned, so a float64 one would
+        # return float64 even for float32 input.
+        dtype = np.result_type(a.dtype, np.float32)
+        min_weight_arr = np.asarray(min_weight, dtype=dtype)
+        # A 0-d array is a scalar, as it is to numpy.
+        if not isinstance(alpha, np.ndarray) or alpha.ndim == 0:
+            alpha = np.broadcast_to(np.asarray(alpha, dtype=dtype), a.shape[-2])
+        else:
+            alpha = alpha.astype(dtype, copy=False)
 
         gufunc = self.gufunc(target=self.target)
         with np.errstate(invalid="ignore", divide="ignore"):
-            return gufunc(a, alpha, min_weight, **kwargs)
+            return gufunc(a, alpha, min_weight_arr, **kwargs)
 
     @cache
     def gufunc(self, *, target):
@@ -1122,7 +1158,7 @@ def _thread_backend() -> str:
     Returns the backend name: "tbb", "omp", or "workqueue".
     """
     # numba.config attributes are not in type stubs
-    layer_choice = cast(str, numba.config.THREADING_LAYER)  # ty:ignore[unresolved-attribute]
+    layer_choice = cast(str, numba.config.THREADING_LAYER)  # ty:ignore[missing-attribute]
 
     # Direct backend name (not a category)
     if layer_choice not in _LAYER_CATEGORIES:
@@ -1132,7 +1168,7 @@ def _thread_backend() -> str:
     allowed_backends = _LAYER_CATEGORIES[layer_choice]
 
     # numba.config attributes are not in type stubs
-    for backend in cast(list[str], numba.config.THREADING_LAYER_PRIORITY):  # ty:ignore[unresolved-attribute]
+    for backend in cast(list[str], numba.config.THREADING_LAYER_PRIORITY):  # ty:ignore[missing-attribute]
         if backend in allowed_backends and _is_backend_available(backend):
             return backend
 

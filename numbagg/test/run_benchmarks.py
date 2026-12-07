@@ -228,7 +228,7 @@ def markdown_tables(records: list[dict]) -> tuple[str, str]:
 
 
 def run(k_filter, run_tests, extra_args):
-    import jq  # ty:ignore[unresolved-import]
+    import jq  # ty:ignore[import-not-found]
 
     json_path = Path(".benchmarks/benchmark.json")
     json_path.parent.mkdir(exist_ok=True, parents=True)
@@ -255,7 +255,7 @@ def run(k_filter, run_tests, extra_args):
 ### Summary benchmark
 
 Two benchmarks summarize numbagg's performance — the first with a 1D array of 10M elements without
-parallelization, and a second with a 2D array of 100x10K elements with parallelization[^6]. Numbagg's relative
+parallelization, and a second with a 2D array of 100x100K elements with parallelization[^6]. Numbagg's relative
 performance is much higher where parallelization is possible. A wider range of arrays is
 listed in the full set of benchmarks below.
 

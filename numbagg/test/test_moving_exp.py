@@ -79,6 +79,27 @@ def test_move_exp_min_weight(func):
     assert result == expected
 
 
+@pytest.mark.parametrize("func", [move_exp_nancorr, move_exp_nancov])
+def test_move_exp_pairwise_min_weight(func):
+    """Output is NaN until the weight of complete pairs reaches `min_weight`."""
+    a1 = np.array([1.0, 2.0, 3.0, 4.0, 5.0])
+    a2 = np.array([2.0, 4.0, np.nan, 7.0, 11.0])
+    # With alpha=0.1 the weight decays by 0.9 each row and gains 0.1 only on a
+    # complete pair, so row 2 adds nothing: 0.1, 0.19, 0.171, 0.2539, 0.32851.
+    # Row 0 is a single observation, so it's undefined whatever the weight.
+    alpha = 0.1
+
+    result = func(a1, a2, alpha=alpha, min_weight=0.18)
+    assert np.isnan(result[[0, 2]]).all()
+    assert np.isfinite(result[[1, 3, 4]]).all()
+
+    result = func(a1, a2, alpha=alpha, min_weight=0.3)
+    assert np.isnan(result[:4]).all()
+    assert np.isfinite(result[4])
+
+    assert np.isnan(func(a1, a2, alpha=alpha, min_weight=0.8)).all()
+
+
 @pytest.mark.parametrize("shape", [(10,), (200,)], indirect=True)
 @pytest.mark.parametrize("alpha", [0.1, 0.5, 0.9])
 @pytest.mark.parametrize("test_nans", [True, False])
@@ -367,6 +388,21 @@ def test_move_exp_alphas(array, alpha: float, func):
     assert_allclose(result, expected)
 
 
+@pytest.mark.parametrize("func", MOVE_EXP_FUNCS)
+@pytest.mark.parametrize("axis", [-1, 0])
+def test_move_exp_0d_array_alpha(func, axis):
+    # A 0-d array is a scalar, as it is to numpy and to `nanquantile`'s
+    # `quantiles`, so it should behave exactly like the Python float it holds.
+    # Previously it took the full-array branch and failed with a gufunc
+    # "does not have enough dimensions" error.
+    c = COMPARISONS[func]
+    array = np.random.RandomState(0).rand(3, 20)
+
+    expected = c["numbagg"](array, alpha=0.5)(axis=axis)
+    result = c["numbagg"](array, alpha=np.array(0.5))(axis=axis)
+    assert_allclose(result, expected)
+
+
 def test_move_exp_axis_tuple():
     # Tuple axis should be unpacked to a single int and produce the same
     # result as the equivalent integer axis.
@@ -405,3 +441,41 @@ def test_move_exp_axis_empty(axis):
     array = np.array([1.0, 2.0, 3.0, 4.0])
     result = move_exp_nansum(array, alpha=0.5, axis=axis)
     assert_array_equal(result, array)
+
+
+# `move_exp_nancorr` and `move_exp_nancov` take two arrays; everything else takes one.
+_MOVE_EXP_NARGS = {move_exp_nancorr: 2, move_exp_nancov: 2}
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("func", MOVE_EXP_FUNCS, ids=lambda func: func.__name__)
+def test_move_exp_dtype_preservation(func, dtype):
+    # A scalar `alpha` is broadcast into an array before it reaches the gufunc, and
+    # that array is a real operand for loop selection: while it was float64 it
+    # selected the float64 loop and every function here returned float64 for
+    # float32 input, unlike the windowed functions.
+    array = np.random.default_rng(0).standard_normal(20).astype(dtype)
+    n = _MOVE_EXP_NARGS.get(func, 1)
+
+    assert func(*[array] * n, alpha=0.2).dtype == dtype
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("func", MOVE_EXP_FUNCS, ids=lambda func: func.__name__)
+def test_move_exp_dtype_is_set_by_the_data_not_the_decay_parameters(func, dtype):
+    # The docstring presents a scalar `alpha` and a per-observation `alpha` as the
+    # same operation, so they must agree on the output dtype. `np.full`, `np.linspace`
+    # and `np.float64(...)` all produce float64, and each is an operand for loop
+    # selection, so without the cast in `ndmoveexp.__call__` these return float64 for
+    # float32 input while the scalar form returns float32.
+    # 2-D data so that `alpha_nd` is genuinely ND: with 1-D data it would be
+    # identical to `alpha_1d` and the per-element `alpha` path would go untested.
+    array = np.random.default_rng(0).standard_normal((4, 20)).astype(dtype)
+    args = [array] * _MOVE_EXP_NARGS.get(func, 1)
+    alpha_1d = np.full(20, 0.2)
+    alpha_nd = np.full(array.shape, 0.2)
+
+    assert func(*args, alpha=alpha_1d).dtype == dtype
+    assert func(*args, alpha=alpha_nd).dtype == dtype
+    assert func(*args, alpha=0.2, min_weight=np.float64(0.5)).dtype == dtype
+    assert func(*args, alpha=alpha_1d.astype(np.float32)).dtype == dtype

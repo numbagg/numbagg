@@ -59,7 +59,7 @@ The `nb` alias is used by the examples throughout this README.
 ### Summary benchmark
 
 Two benchmarks summarize numbagg's performance — the first with a 1D array of 10M elements without
-parallelization, and a second with a 2D array of 100x10K elements with parallelization[^6]. Numbagg's relative
+parallelization, and a second with a 2D array of 100x100K elements with parallelization[^6]. Numbagg's relative
 performance is much higher where parallelization is possible. A wider range of arrays is
 listed in the full set of benchmarks below.
 
@@ -454,9 +454,9 @@ NumPy/Numba:
   to allow writing a traditional function while retaining the multidimensional advantages of
   gufuncs.
 
-Already some of the ideas here have flowed upstream to numba (for example, [an
-axis parameter](https://github.com/numpy/numpy/issues/5197)), and we hope
-that others will follow.
+Already some of the ideas here have flowed upstream to NumPy (for example, [an
+axis parameter for generalized ufuncs](https://github.com/numpy/numpy/issues/5197)),
+and we hope that others will follow.
 
 ## License
 
