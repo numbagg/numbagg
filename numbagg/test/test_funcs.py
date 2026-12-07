@@ -454,3 +454,22 @@ def test_nanquantile_empty_tuple_axis(quantiles):
     assert_allclose(
         nanquantile(arr, quantiles, axis=()), np.nanquantile(arr, quantiles, axis=())
     )
+
+
+@pytest.mark.parametrize("func, comp_func", [(nanmax, np.nanmax), (nanmin, np.nanmin)])
+@pytest.mark.parametrize(
+    "values", [[-0.0, 0.0], [0.0, -0.0], [np.nan, -0.0, 0.0], [np.nan, 0.0, -0.0]]
+)
+def test_signed_zero_ties(func, comp_func, values):
+    # Equal values keep the first occurrence, matching NumPy, so the sign of a
+    # zero tie follows the input order.
+    arr = np.array(values)
+    result = func(arr)
+    expected = comp_func(arr)
+    assert result == expected
+    assert np.signbit(result) == np.signbit(expected)
+
+    arr2d = np.array([values, values[::-1]])
+    result2d = func(arr2d, axis=1)
+    expected2d = comp_func(arr2d, axis=1)
+    assert_array_equal(np.signbit(result2d), np.signbit(expected2d))

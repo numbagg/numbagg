@@ -237,7 +237,7 @@ def nanmax(a):
     all_missing = True
     for ai in a.flat:
         # If we check for `isnan` here, the function becomes much slower (by about 4x!)
-        if ai >= amax or (all_missing and not np.isnan(ai)):
+        if ai > amax or (all_missing and not np.isnan(ai)):
             amax = ai
             all_missing = False
     if all_missing:
@@ -259,7 +259,7 @@ def nanmin(a):
     amin = a.dtype.type(0)
     all_missing = True
     for ai in a.flat:
-        if ai <= amin or (all_missing and not np.isnan(ai)):
+        if ai < amin or (all_missing and not np.isnan(ai)):
             amin = ai
             all_missing = False
     if all_missing:
