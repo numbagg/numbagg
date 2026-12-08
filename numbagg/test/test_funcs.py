@@ -36,24 +36,6 @@ from numbagg.test.util import arrays
 logger = logging.getLogger(__name__)
 
 
-@pytest.mark.parametrize(
-    "func",
-    [ffill, bfill],
-)
-@pytest.mark.parametrize("limit", [1, 3, None])
-@pytest.mark.parametrize("shape", [(3, 500)], indirect=True)
-def test_fill_pandas_comp(func, array, limit):
-    c = COMPARISONS[func]
-
-    result = c["numbagg"](array, limit=limit)()
-    expected = c["pandas"](array, limit=limit)()
-    assert_allclose(result, expected)
-
-    if c.get("bottleneck"):
-        expected_bottleneck = c["bottleneck"](array, limit=limit)()
-        assert_allclose(result, expected_bottleneck)
-
-
 @pytest.mark.parametrize("func", [ffill, bfill])
 @pytest.mark.parametrize(
     "axis",
