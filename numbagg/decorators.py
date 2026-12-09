@@ -16,6 +16,7 @@ from typing import Any, Literal, TypeVar, cast
 import numba
 import numpy as np
 from numba.core.types import Type
+from numba.np.numpy_support import as_dtype
 from numba.np.ufunc.gufunc import GUFunc
 from numpy.typing import NDArray
 
@@ -937,6 +938,12 @@ class ndreduce(NumbaBase):
                 asum += ai
             return asum
 
+    A call picks a signature by its array's dtype, the way numpy picks among a ufunc's
+    loops: the signature for that dtype if there is one, otherwise the first listed
+    signature the dtype can safely cast to, so with the list above an `int32` array is
+    reduced as `float64`. A call compiles only the signature it picks, so adding a
+    signature costs compile time only for the callers that pick it.
+
     This is an "old" decorator, which has the advantage of never copying the array, even
     when the data is not contiguous. But it adds lots more complication, and the current
     implementation restricts any additional scalar parameters, such as `ddof`. The "new"
@@ -971,41 +978,31 @@ class ndreduce(NumbaBase):
     def transformed_func(self):
         return rewrite_ndreduce(self.func)
 
-    @cached_property
-    def _jit_func(self):
-        vectorize = numba.jit(self.signature, nopython=True)
-        return vectorize(self.func)
+    @cache
+    def gufunc(self, core_ndim, dtype: np.dtype, *, target: Targets):
+        # "equiv" matches a signature's own dtype, byte-swapped or not.
+        for casting in ("equiv", "safe"):
+            for sig in self.signature:
+                if np.can_cast(dtype, as_dtype(sig.args[0]), casting):
+                    return self._compile(core_ndim, sig, target=target)
+        raise TypeError(f"{self} does not support dtype {dtype}")
 
     @cache
-    def gufunc(self, core_ndim, *, target: Targets):
-        # creating compiling gufunc has some significant overhead (~130ms per
-        # function and number of dimensions to aggregate), so do this in a
-        # lazy fashion
-        numba_sig = []
-        for input_sig in self.signature:
-            new_sig = (
-                (input_sig.args[0][(slice(None),) * max(core_ndim, 1)],)
-                + input_sig.args[1:]
-                + (input_sig.return_type[:],)
-            )
-            numba_sig.append(new_sig)
-
-        first_sig = self.signature[0]
+    def _compile(self, core_ndim, sig, *, target: Targets):
+        # Each signature takes 50-100ms to compile, once per number of reduced axes.
+        numba_sig = (
+            (sig.args[0][(slice(None),) * max(core_ndim, 1)],)
+            + sig.args[1:]
+            + (sig.return_type[:],)
+        )
         gufunc_sig = gufunc_string_signature(
-            (
-                (
-                    first_sig.args[0][(slice(None),) * core_ndim]
-                    if core_ndim
-                    else first_sig.args[0]
-                ),
-            )
-            + first_sig.args[1:]
-            + (first_sig.return_type,)
+            numba_sig if core_ndim else (*sig.args, sig.return_type),
+            returns_scalar=True,
         )
 
         # Can't use `cache=True` because of the dynamic ast transformation
         vectorize = numba.guvectorize(
-            numba_sig,
+            [numba_sig],
             gufunc_sig,
             nopython=True,
             target=target,
@@ -1026,16 +1023,12 @@ class ndreduce(NumbaBase):
 
         with np.errstate(invalid=warn):
             if axis is None:
-                # TODO: switch to using jit_func (it's faster), once numba reliably
-                # returns the right dtype
-                # see: https://github.com/numba/numba/issues/1087
-                # f = self._jit_func
-                f = self.gufunc(arr.ndim, target=self.target)
+                core_ndim = arr.ndim
             else:
                 axis = normalize_axis(axis)
                 arr = np.moveaxis(arr, axis, range(-len(axis), 0, 1))
-                f = self.gufunc(len(axis), target=self.target)
-            return f(arr, *args)
+                core_ndim = len(axis)
+            return self.gufunc(core_ndim, arr.dtype, target=self.target)(arr, *args)
 
 
 class ndmoveexpmatrix(NumbaBase):
