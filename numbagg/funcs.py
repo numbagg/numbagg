@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import numpy as np
-from numba import bool_, float32, float64, int32, int64, njit
+from numba import bool_, float32, float64, int32, int64, njit, uint64
 from numpy.typing import NDArray
 
 from numbagg.decorators import (
@@ -183,7 +183,7 @@ def nanstd(a: FloatArrayT, ddof: int, out: FloatArrayT) -> None:
 
 
 @ndreduce.wrap(
-    [int64(int32), int64(int64), int64(float32), int64(float64)],
+    [int64(int32), int64(int64), int64(uint64), int64(float32), int64(float64)],
     # https://github.com/numba/numba/issues/7350
     supports_parallel=False,
 )
@@ -205,7 +205,7 @@ def nanargmax(a):
 
 
 @ndreduce.wrap(
-    [int64(int32), int64(int64), int64(float32), int64(float64)],
+    [int64(int32), int64(int64), int64(uint64), int64(float32), int64(float64)],
     # https://github.com/numba/numba/issues/7350
     supports_parallel=False,
 )
@@ -224,7 +224,13 @@ def nanargmin(a):
 
 
 @ndreduce.wrap(
-    [int64(int32), int64(int64), float32(float32), float64(float64)],
+    [
+        int64(int32),
+        int64(int64),
+        uint64(uint64),
+        float32(float32),
+        float64(float64),
+    ],
     # https://github.com/numba/numba/issues/7350
     supports_parallel=False,
 )
@@ -247,7 +253,13 @@ def nanmax(a):
 
 
 @ndreduce.wrap(
-    [int64(int32), int64(int64), float32(float32), float64(float64)],
+    [
+        int64(int32),
+        int64(int64),
+        uint64(uint64),
+        float32(float32),
+        float64(float64),
+    ],
     # https://github.com/numba/numba/issues/7350
     supports_parallel=False,
 )

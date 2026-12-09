@@ -25,6 +25,26 @@ def test_integer_extrema(function, values, axis):
     assert_array_equal(result, expected)
 
 
+@pytest.mark.parametrize("function", ["nanmin", "nanmax", "nanargmin", "nanargmax"])
+@pytest.mark.parametrize(
+    "values",
+    [
+        [2**63 + 1, 2**63],
+        [2**63, 2**63 + 1],
+        [np.iinfo(np.uint64).max - 1, np.iinfo(np.uint64).max],
+    ],
+)
+@pytest.mark.parametrize("axis", [None, 0, -1])
+def test_uint64_extrema(function, values, axis):
+    # Values above 2**63 don't fit in int64, and above 2**53 a float64 cast rounds
+    # neighbours into ties.
+    a = np.array([values, values[::-1]], dtype=np.uint64)
+    result = getattr(nb, function)(a, axis=axis)
+    expected = getattr(np, function)(a, axis=axis)
+    assert np.asarray(result).dtype == np.asarray(expected).dtype
+    assert_array_equal(result, expected)
+
+
 @pytest.mark.parametrize(
     "function", ["group_nanmin", "group_nanmax", "group_nanargmin", "group_nanargmax"]
 )
