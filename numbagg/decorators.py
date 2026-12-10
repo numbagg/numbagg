@@ -16,6 +16,7 @@ from typing import Any, Literal, TypeVar, cast
 import numba
 import numpy as np
 from numba.core.types import Type
+from numba.np.numpy_support import as_dtype
 from numba.np.ufunc.gufunc import GUFunc
 from numpy.typing import NDArray
 
@@ -99,12 +100,40 @@ def gufunc_string_signature(
     )
 
 
+def _operand_type(operand: Any) -> np.dtype | type | None:
+    """What numpy picks a gufunc loop by: an array's or numpy scalar's dtype, or the type
+    of a Python scalar. `None` for anything else, such as a list or a pandas array."""
+    # Every call runs this, so arrays, the common case, come first.
+    if type(operand) is np.ndarray:
+        return operand.dtype
+    # numpy 1 also weighs a Python int's value, so one outside int32 is left to numpy.
+    if type(operand) is int and not -(2**31) <= operand < 2**31:
+        return None
+    if type(operand) in (bool, int, float, complex):
+        return type(operand)
+    dtype = getattr(operand, "dtype", None)
+    return dtype if isinstance(dtype, np.dtype) else None
+
+
 T = TypeVar("T", bound="NumbaBase")
 
 
 class NumbaBase:
+    """Base for the decorators, which compile `func` into a gufunc.
+
+    `signature` lists the loops the gufunc supports, each a tuple of numba types laid
+    out by `layout`, such as `"(n),()->(n)"`. Each loop takes 50-100ms to compile, so a
+    call compiles just the loop numpy would choose when that choice is certain: when
+    its arrays have exactly the dtypes of the first loop they can safely cast to, as a
+    float64 array does with a float64 loop, and it passes no output or keyword
+    arguments of its own. Any other call, and every call while numba's disk cache is
+    on, compiles every loop and lets numpy choose, as numba's `guvectorize` does.
+    Results are the same either way.
+    """
+
     func: Callable[..., Any]
     signature: Any
+    layout: str
 
     def __init__(
         self, func: Callable[..., Any], supports_parallel: bool = True
@@ -150,12 +179,56 @@ class NumbaBase:
             else:
                 return "parallel"
 
+    def _input_dtypes(self, loop) -> list[np.dtype]:
+        return [as_dtype(getattr(t, "dtype", t)) for t in loop[:-1]]
+
+    def _loops(self, operand_types: tuple, has_kwargs: bool) -> tuple:
+        """The loops to compile for a call, given its operands' `_operand_type`s."""
+        loops = tuple(self.signature)
+        if (
+            # numba's disk cache can be corrupted by processes compiling different
+            # loops of one function at once (numba/numba#10128), and with it each
+            # loop compiles once per machine anyway.
+            self.cache
+            or has_kwargs
+            # An output passed positionally.
+            or len(operand_types) != len(self._input_dtypes(loops[0]))
+            # `in` would compare with `==`, and a float64 dtype equals `None`.
+            or any(t is None for t in operand_types)
+        ):
+            return loops
+        for loop in loops:
+            # A Python scalar fits any numeric operand of a loop, so only the operands
+            # with a dtype decide.
+            pairs = [
+                (t, d)
+                for t, d in zip(operand_types, self._input_dtypes(loop), strict=True)
+                if isinstance(t, np.dtype)
+            ]
+            if all(np.can_cast(t, d, "safe") for t, d in pairs):
+                # "equiv" lets a byte-swapped array count as the loop's dtype.
+                if all(np.can_cast(t, d, "equiv") for t, d in pairs):
+                    return (loop,)
+                return loops
+        return loops
+
+    def _compiled(self, operands: tuple, kwargs: dict) -> GUFunc:
+        operand_types = tuple(map(_operand_type, operands))
+        return self._gufunc_for(operand_types, bool(kwargs), self.target)
+
     @cache
-    def gufunc(self, *, target: Targets) -> GUFunc:
-        gufunc_sig: str = gufunc_string_signature(self.signature[0])
+    def _gufunc_for(
+        self, operand_types: tuple, has_kwargs: bool, target: Targets
+    ) -> GUFunc:
+        # Every call looks this up, by operand types, which are quick to hash. Calls
+        # that need the same loops share their compile through `gufunc`.
+        return self.gufunc(self._loops(operand_types, has_kwargs), target=target)
+
+    @cache
+    def gufunc(self, loops: tuple, *, target: Targets) -> GUFunc:
         vectorize: Callable[..., GUFunc | Any] = numba.guvectorize(
-            self.signature,
-            gufunc_sig,
+            list(loops),
+            self.layout,
             nopython=True,
             target=target,
             cache=self.cache,
@@ -171,6 +244,9 @@ class NumbaBaseSimple(NumbaBase, metaclass=abc.ABCMeta):
     """
 
     signature: list[NumbaTypes]
+    # Whether the output is a scalar per gufunc call, whatever the last loop operand's
+    # dimensions, as for an aggregation's `out[0]`.
+    returns_scalar: bool = False
 
     def __init__(
         self,
@@ -184,6 +260,9 @@ class NumbaBaseSimple(NumbaBase, metaclass=abc.ABCMeta):
                     f"signatures for {self.__class__} must be tuples: {signature}"
                 )
         self.signature = signature
+        self.layout = gufunc_string_signature(
+            signature[0], returns_scalar=self.returns_scalar
+        )
         super().__init__(func=func, supports_parallel=supports_parallel)
 
 
@@ -193,6 +272,8 @@ class ndaggregate(NumbaBaseSimple):
 
     This is the "new" form of `ndreduce`.
     """
+
+    returns_scalar = True
 
     def __init__(
         self,
@@ -251,27 +332,8 @@ class ndaggregate(NumbaBaseSimple):
 
         arrays = tuple(move_axes(a, axis) for a in arrays)
 
-        if self.supports_ddof:
-            return self.gufunc(target=self.target)(*arrays, ddof, axis=-1)
-        else:
-            return self.gufunc(target=self.target)(*arrays, axis=-1)
-
-    @cache
-    def gufunc(self, *, target: Targets):
-        # The difference from the parent is `returns_scalar=True`. This is not elegant,
-        # but we'll move to dynamic signatures once numba supports them.
-        gufunc_sig: str = gufunc_string_signature(
-            self.signature[0], returns_scalar=True
-        )
-        vectorize: Callable[..., GUFunc | Any] = numba.guvectorize(
-            self.signature,
-            gufunc_sig,
-            nopython=True,
-            target=target,
-            cache=self.cache,
-            fastmath=_FASTMATH,
-        )
-        return vectorize(self.func)
+        operands = (*arrays, ddof) if self.supports_ddof else arrays
+        return self._compiled(operands, {})(*operands, axis=-1)
 
 
 def _normalize_min_count(window: int, min_count: int | None) -> int:
@@ -337,13 +399,14 @@ class ndmove(NumbaBaseSimple):
         (axis,) = axis_tuple
         if not 0 < window <= arr[0].shape[axis]:
             raise ValueError(f"window not in valid range: {window}")
-        gufunc = self.gufunc(target=self.target)
+        operands = (*arr, window, min_count)
+        gufunc = self._compiled(operands, kwargs)
         # TODO: moving window functions raise warnings here for the default test
         # fixtures; I can't figure out where it's coming from, and can't reproduce it
         # locally. So I'm ignoring so that we can still raise errors on other
         # warnings.
         with np.errstate(invalid="ignore"):
-            return gufunc(*arr, window, min_count, axis=axis, **kwargs)
+            return gufunc(*operands, axis=axis, **kwargs)
 
 
 class ndmoveexp(NumbaBaseSimple):
@@ -417,57 +480,22 @@ class ndmoveexp(NumbaBaseSimple):
         # For the sake of speed, we ignore divide-by-zero and NaN warnings, and test for
         # their correct handling in our tests.
         with np.errstate(invalid="ignore", divide="ignore"):
-            gufunc = self.gufunc(target=self.target)
-            return gufunc(*arr, alpha, min_weight_arr, axes=axes, **kwargs)
+            operands = (*arr, alpha, min_weight_arr)
+            return self._compiled(operands, kwargs)(*operands, axes=axes, **kwargs)
 
 
 class ndfill(NumbaBase):
-    """Dynamic compilation fill decorator - compiles on-demand based on input dtype."""
+    """Decorator for fill functions, which have a loop for every numeric dtype."""
 
-    def __init__(
-        self,
-        func: Callable[..., Any],
-        **kwargs,
-    ) -> None:
-        super().__init__(func=func, **kwargs)
+    layout = "(n),()->(n)"
 
-    @cache
-    def gufunc(self, dtype: np.dtype, *, target: Targets) -> GUFunc:
-        """
-        Dynamically compile a gufunc for the given dtype.
-        This method is cached, so each dtype is only compiled once.
-        """
-        # Convert numpy dtype to numba type
+    def _loops(self, operand_types: tuple, has_kwargs: bool) -> tuple:
+        dtype = operand_types[0]
+        if not (isinstance(dtype, np.dtype) and np.issubdtype(dtype, np.number)):
+            raise TypeError(f"Unsupported dtype for fill operation: {dtype}")
         numba_type = numba.from_dtype(dtype)
-
-        # For fill functions: (array, limit) -> out_array
-        # The limit parameter type depends on the array type
-        if np.issubdtype(dtype, np.integer):
-            # For integer arrays, use matching integer type for limit
-            if dtype == np.int32:
-                limit_type = numba.int32
-            else:
-                limit_type = numba.int64
-        else:
-            # For float arrays, use int64 for limit (more general)
-            limit_type = numba.int64
-
-        signature = [(numba_type[:], limit_type, numba_type[:])]
-
-        # Generate gufunc signature string: "(n),()->(n)"
-        gufunc_sig = "(n),()->(n)"
-
-        # Compile the function with numba.guvectorize
-        vectorize = numba.guvectorize(
-            signature,
-            gufunc_sig,
-            nopython=True,
-            target=target,
-            cache=self.cache,
-            fastmath=_FASTMATH,
-        )
-
-        return vectorize(self.func)
+        limit_type = numba.int32 if dtype == np.int32 else numba.int64
+        return ((numba_type[:], limit_type, numba_type[:]),)
 
     def __call__(
         self,
@@ -491,15 +519,7 @@ class ndfill(NumbaBase):
         if limit < 0:
             raise ValueError(f"`limit` must be positive: {limit}")
 
-        # Check if dtype is supported (numeric types only)
-        if not np.issubdtype(arr.dtype, np.number):
-            raise TypeError(f"Unsupported dtype for fill operation: {arr.dtype}")
-
-        # Get or compile the gufunc for this dtype
-        gufunc = self.gufunc(arr.dtype, target=self.target)
-
-        # Call the compiled function
-        return gufunc(arr, limit, axis=axis, **kwargs)
+        return self._compiled((arr, limit), kwargs)(arr, limit, axis=axis, **kwargs)
 
 
 class groupndreduce(NumbaBase):
@@ -692,7 +712,21 @@ class groupndreduce(NumbaBase):
         return result
 
 
-class ndmatrix(NumbaBase):
+class NumbaBaseLayout(NumbaBase):
+    """Decorators given their loops and the layout they share, as `(loops, layout)`,
+    for when the layout can't be derived from the loops."""
+
+    def __init__(
+        self,
+        func: Callable[..., Any],
+        signature: tuple[list[tuple], str],
+        **kwargs,
+    ) -> None:
+        self.signature, self.layout = signature
+        super().__init__(func, **kwargs)
+
+
+class ndmatrix(NumbaBaseLayout):
     """
     Decorator for functions that produce matrix outputs.
 
@@ -715,15 +749,6 @@ class ndmatrix(NumbaBase):
     allowing efficient computation on batched data.
     """
 
-    def __init__(
-        self,
-        func: Callable,
-        signature: tuple[list[tuple], str],
-        **kwargs,
-    ):
-        self.signature = signature
-        super().__init__(func, **kwargs)
-
     def __call__(
         self,
         a: np.ndarray,
@@ -741,7 +766,7 @@ class ndmatrix(NumbaBase):
         # No axis parameter - dimensions are fixed for consistency
         # vars_axis=-2, obs_axis=-1 (obs gets reduced by gufunc)
 
-        gufunc = self.gufunc(target=self.target)
+        gufunc = self._compiled((a,), kwargs)
         # axes specifies which axes contain the core dimensions
         # For our signature "(vars,obs)->(vars,vars)":
         # - Input has 2 core dims: second-to-last (vars) and last (obs)
@@ -750,19 +775,8 @@ class ndmatrix(NumbaBase):
 
         return result
 
-    @cache
-    def gufunc(self, *, target):
-        vectorize = numba.guvectorize(
-            *self.signature,
-            nopython=True,
-            target=target,
-            cache=self.cache,
-            fastmath=_FASTMATH,
-        )
-        return vectorize(self.func)
 
-
-class ndmovematrix(NumbaBase):
+class ndmovematrix(NumbaBaseLayout):
     """Create moving window matrix functions.
 
     These functions take a 2D array and produce a 3D array of matrices
@@ -783,15 +797,6 @@ class ndmovematrix(NumbaBase):
 
     Each time step contains a matrix computed from the rolling window ending at that time.
     """
-
-    def __init__(
-        self,
-        func: Callable,
-        signature: tuple[list[tuple], str],
-        **kwargs,
-    ):
-        self.signature = signature
-        super().__init__(func, **kwargs)
 
     def __call__(
         self,
@@ -818,31 +823,11 @@ class ndmovematrix(NumbaBase):
         if not 0 < window <= a.shape[-2]:
             raise ValueError(f"window not in valid range: {window}")
 
-        gufunc = self.gufunc(target=self.target)
-        return gufunc(a, window, min_count, **kwargs)
-
-    @cache
-    def gufunc(self, *, target):
-        vectorize = numba.guvectorize(
-            *self.signature,
-            nopython=True,
-            target=target,
-            cache=self.cache,
-            fastmath=_FASTMATH,
-        )
-        return vectorize(self.func)
+        operands = (a, window, min_count)
+        return self._compiled(operands, kwargs)(*operands, **kwargs)
 
 
-class ndquantile(NumbaBase):
-    def __init__(
-        self,
-        func: Callable[..., Any],
-        signature: tuple[NumbaTypes, str],
-        **kwargs,
-    ) -> None:
-        self.signature = signature
-        super().__init__(func, **kwargs)
-
+class ndquantile(NumbaBaseLayout):
     def __call__(
         self,
         a: NDArray[np.float64],
@@ -875,7 +860,7 @@ class ndquantile(NumbaBase):
         # - 3rd array is the result array, and returns a final axis for quantiles.
         axes: list[int] = [-1, -1, -1]
 
-        gufunc = self.gufunc(target=self.target)
+        gufunc = self._compiled((a, quantiles), kwargs)
         # TODO: `nanquantile` raises a warning here for the default test
         # fixture; I can't figure out where it's coming from, and can't reproduce it
         # locally. So I'm ignoring so that we can still raise errors on other
@@ -895,24 +880,6 @@ class ndquantile(NumbaBase):
             result = result.squeeze(axis=0)
 
         return result
-
-    @cache
-    def gufunc(self, *, target: Targets):
-        # We don't use `NumbaBaseSimple`'s here, because we need to specify different
-        # core axes for the two inputs, which it doesn't support.
-
-        vectorize: Callable[..., GUFunc | Any] = numba.guvectorize(
-            # For nanquantile, `self.signature` is a tuple of both the "`float64`" and
-            # the "`(n),(m)->(m)`" parts, because it has different core dims for its
-            # operands, so doesn't work with the standard `gufunc_string_signature`
-            # function.
-            *self.signature,
-            nopython=True,
-            target=target,
-            cache=self.cache,
-            fastmath=_FASTMATH,
-        )
-        return vectorize(self.func)
 
 
 class ndreduce(NumbaBase):
@@ -936,6 +903,9 @@ class ndreduce(NumbaBase):
             for ai in a.flat:
                 asum += ai
             return asum
+
+    Each signature is a loop, selected as `NumbaBase` describes, so with the list above
+    an `int32` array is reduced as `float64`.
 
     This is an "old" decorator, which has the advantage of never copying the array, even
     when the data is not contiguous. But it adds lots more complication, and the current
@@ -966,46 +936,37 @@ class ndreduce(NumbaBase):
                 )
 
         super().__init__(func=func, **kwargs)
+        # numba can't cache the AST-rewritten function on disk.
+        self.cache = False
 
     @cached_property
     def transformed_func(self):
         return rewrite_ndreduce(self.func)
 
-    @cached_property
-    def _jit_func(self):
-        vectorize = numba.jit(self.signature, nopython=True)
-        return vectorize(self.func)
+    def _input_dtypes(self, loop) -> list[np.dtype]:
+        return [as_dtype(t) for t in loop.args]
 
     @cache
-    def gufunc(self, core_ndim, *, target: Targets):
-        # creating compiling gufunc has some significant overhead (~130ms per
-        # function and number of dimensions to aggregate), so do this in a
-        # lazy fashion
-        numba_sig = []
-        for input_sig in self.signature:
-            new_sig = (
-                (input_sig.args[0][(slice(None),) * max(core_ndim, 1)],)
-                + input_sig.args[1:]
-                + (input_sig.return_type[:],)
-            )
-            numba_sig.append(new_sig)
+    def _gufunc_for(self, core_ndim: int, operand_types: tuple, target: Targets):
+        return self.gufunc(core_ndim, self._loops(operand_types, False), target=target)
 
-        first_sig = self.signature[0]
+    @cache
+    def gufunc(self, core_ndim, loops: tuple, *, target: Targets):
+        # Compiled once per number of reduced axes.
+        numba_sigs = [
+            (sig.args[0][(slice(None),) * max(core_ndim, 1)],)
+            + sig.args[1:]
+            + (sig.return_type[:],)
+            for sig in loops
+        ]
+        sig = loops[0]
         gufunc_sig = gufunc_string_signature(
-            (
-                (
-                    first_sig.args[0][(slice(None),) * core_ndim]
-                    if core_ndim
-                    else first_sig.args[0]
-                ),
-            )
-            + first_sig.args[1:]
-            + (first_sig.return_type,)
+            numba_sigs[0] if core_ndim else (*sig.args, sig.return_type),
+            returns_scalar=True,
         )
 
-        # Can't use `cache=True` because of the dynamic ast transformation
         vectorize = numba.guvectorize(
-            numba_sig,
+            numba_sigs,
             gufunc_sig,
             nopython=True,
             target=target,
@@ -1026,19 +987,17 @@ class ndreduce(NumbaBase):
 
         with np.errstate(invalid=warn):
             if axis is None:
-                # TODO: switch to using jit_func (it's faster), once numba reliably
-                # returns the right dtype
-                # see: https://github.com/numba/numba/issues/1087
-                # f = self._jit_func
-                f = self.gufunc(arr.ndim, target=self.target)
+                core_ndim = arr.ndim
             else:
                 axis = normalize_axis(axis)
                 arr = np.moveaxis(arr, axis, range(-len(axis), 0, 1))
-                f = self.gufunc(len(axis), target=self.target)
-            return f(arr, *args)
+                core_ndim = len(axis)
+            operand_types = tuple(map(_operand_type, (arr, *args)))
+            gufunc = self._gufunc_for(core_ndim, operand_types, self.target)
+            return gufunc(arr, *args)
 
 
-class ndmoveexpmatrix(NumbaBase):
+class ndmoveexpmatrix(NumbaBaseLayout):
     """Create exponential moving window matrix functions.
 
     These functions take a 2D array and produce a 3D array of matrices
@@ -1061,15 +1020,6 @@ class ndmoveexpmatrix(NumbaBase):
     Each time step contains a matrix computed using exponentially weighted observations
     up to that time, with more recent observations having higher weight.
     """
-
-    def __init__(
-        self,
-        func: Callable,
-        signature: tuple[list[tuple], str],
-        **kwargs,
-    ):
-        self.signature = signature
-        super().__init__(func, **kwargs)
 
     def __call__(
         self,
@@ -1102,20 +1052,9 @@ class ndmoveexpmatrix(NumbaBase):
         else:
             alpha = alpha.astype(dtype, copy=False)
 
-        gufunc = self.gufunc(target=self.target)
+        operands = (a, alpha, min_weight_arr)
         with np.errstate(invalid="ignore", divide="ignore"):
-            return gufunc(a, alpha, min_weight_arr, **kwargs)
-
-    @cache
-    def gufunc(self, *, target):
-        vectorize = numba.guvectorize(
-            *self.signature,
-            nopython=True,
-            target=target,
-            cache=self.cache,
-            fastmath=_FASTMATH,
-        )
-        return vectorize(self.func)
+            return self._compiled(operands, kwargs)(*operands, **kwargs)
 
 
 # Layer categories and which backends they allow
