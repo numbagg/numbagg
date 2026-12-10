@@ -928,6 +928,8 @@ class ndreduce(NumbaBase):
                 )
 
         super().__init__(func=func, **kwargs)
+        # numba can't cache the AST-rewritten function on disk.
+        self.cache = False
 
     @cached_property
     def transformed_func(self):
@@ -951,7 +953,6 @@ class ndreduce(NumbaBase):
             returns_scalar=True,
         )
 
-        # Can't use `cache=True` because of the dynamic ast transformation
         vectorize = numba.guvectorize(
             numba_sigs,
             gufunc_sig,
