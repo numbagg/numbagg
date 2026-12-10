@@ -57,8 +57,7 @@ def test_integer_reductions_match_numpy(function, dtype, axis):
         # Each adjacent pair in both orders, since large uint64 neighbours round to one
         # float64; a sum over the rows overflows int32.
         pairs = [[lo, lo + 1], [lo + 1, lo], [hi - 1, hi], [hi, hi - 1], [0, 1]]
-        # In the dtype, since a list of Python ints would round the uint64 ones.
-        values = np.array([np.array(p, dtype) for p in pairs], dtype)
+        values = np.array(pairs, dtype=dtype)
     result = np.asarray(getattr(nb, function)(values, axis=axis))
     expected = np.asarray(getattr(np, function)(values, axis=axis))
     assert result.dtype == expected.dtype
