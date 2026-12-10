@@ -103,6 +103,9 @@ def gufunc_string_signature(
 def _operand_type(operand: Any) -> np.dtype | type | None:
     """What numpy picks a gufunc loop by: an array's or numpy scalar's dtype, or the type
     of a Python scalar. `None` for anything else, such as a list or a pandas array."""
+    # Every call runs this, so arrays, the common case, come first.
+    if type(operand) is np.ndarray:
+        return operand.dtype
     # numpy 1 also weighs a Python int's value, so one outside int32 is left to numpy.
     if type(operand) is int and not -(2**31) <= operand < 2**31:
         return None
@@ -179,7 +182,6 @@ class NumbaBase:
     def _input_dtypes(self, loop) -> list[np.dtype]:
         return [as_dtype(getattr(t, "dtype", t)) for t in loop[:-1]]
 
-    @cache
     def _loops(self, operand_types: tuple, has_kwargs: bool) -> tuple:
         """The loops to compile for a call, given its operands' `_operand_type`s."""
         loops = tuple(self.signature)
@@ -212,8 +214,15 @@ class NumbaBase:
 
     def _compiled(self, operands: tuple, kwargs: dict) -> GUFunc:
         operand_types = tuple(map(_operand_type, operands))
-        loops = self._loops(operand_types, bool(kwargs))
-        return self.gufunc(loops, target=self.target)
+        return self._gufunc_for(operand_types, bool(kwargs), self.target)
+
+    @cache
+    def _gufunc_for(
+        self, operand_types: tuple, has_kwargs: bool, target: Targets
+    ) -> GUFunc:
+        # Every call looks this up, by operand types, which are quick to hash. Calls
+        # that need the same loops share their compile through `gufunc`.
+        return self.gufunc(self._loops(operand_types, has_kwargs), target=target)
 
     @cache
     def gufunc(self, loops: tuple, *, target: Targets) -> GUFunc:
@@ -480,7 +489,6 @@ class ndfill(NumbaBase):
 
     layout = "(n),()->(n)"
 
-    @cache
     def _loops(self, operand_types: tuple, has_kwargs: bool) -> tuple:
         dtype = operand_types[0]
         if not (isinstance(dtype, np.dtype) and np.issubdtype(dtype, np.number)):
@@ -939,6 +947,10 @@ class ndreduce(NumbaBase):
         return [as_dtype(t) for t in loop.args]
 
     @cache
+    def _gufunc_for(self, core_ndim: int, operand_types: tuple, target: Targets):
+        return self.gufunc(core_ndim, self._loops(operand_types, False), target=target)
+
+    @cache
     def gufunc(self, core_ndim, loops: tuple, *, target: Targets):
         # Compiled once per number of reduced axes.
         numba_sigs = [
@@ -981,8 +993,8 @@ class ndreduce(NumbaBase):
                 arr = np.moveaxis(arr, axis, range(-len(axis), 0, 1))
                 core_ndim = len(axis)
             operand_types = tuple(map(_operand_type, (arr, *args)))
-            loops = self._loops(operand_types, False)
-            return self.gufunc(core_ndim, loops, target=self.target)(arr, *args)
+            gufunc = self._gufunc_for(core_ndim, operand_types, self.target)
+            return gufunc(arr, *args)
 
 
 class ndmoveexpmatrix(NumbaBaseLayout):

@@ -119,6 +119,8 @@ def outcomes(func) -> list:
 @pytest.mark.parametrize("func", FUNCS, ids=lambda f: f.__name__)
 def test_one_loop_matches_every_loop(func, monkeypatch):
     actual = outcomes(func)
+    # Forget the gufuncs `actual`'s calls looked up, so these calls look them up again.
+    func._gufunc_for.cache_clear()
     monkeypatch.setattr(NumbaBase, "_loops", lambda self, *_: tuple(self.signature))
     expected = outcomes(func)
 
@@ -131,7 +133,7 @@ def test_one_loop_matches_every_loop(func, monkeypatch):
 
 
 @pytest.mark.parametrize("func", FUNCS, ids=lambda f: f.__name__)
-def test_float_input_compiles_one_loop(func, monkeypatch):
+def test_float_input_compiles_one_loop(func, clear_numba_cache, monkeypatch):
     n_loops = []
     gufunc = func.gufunc
 
