@@ -48,12 +48,14 @@ def run_benchmarks(checkout: Path, json_path: Path, pytest_args: list[str]) -> N
 
 def times(json_paths: list[Path]) -> dict[str, float]:
     """Each benchmark's median over the runs of its fastest round, by a label of its
-    name and the shape of its array."""
+    test ID and the shape of its array."""
     runs: dict[str, list[float]] = defaultdict(list)
     for path in json_paths:
         for benchmark in json.loads(path.read_text())["benchmarks"]:
             shape = (benchmark["params"] or {}).get("shape")
-            label = f"`{benchmark['name']}`" + (f" {tuple(shape)}" if shape else "")
+            # The test ID, since some benchmarks rename themselves.
+            test_id = benchmark["fullname"].split("::")[-1]
+            label = f"`{test_id}`" + (f" {tuple(shape)}" if shape else "")
             runs[label].append(benchmark["stats"]["min"])
     return {label: median(values) for label, values in runs.items()}
 
