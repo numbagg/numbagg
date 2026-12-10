@@ -411,7 +411,8 @@ Numbagg makes it easy to write, in pure Python/NumPy, flexible aggregation
 functions accelerated by Numba. All the hard work is done by Numba's JIT
 compiler and NumPy's gufunc machinery (as wrapped by Numba).
 
-For example, here is how we wrote `nansum`:
+For example, here is a `nansum` with a loop for each of four input dtypes, summing
+integers in int64:
 
 ```python
 import numpy as np
@@ -422,14 +423,14 @@ from numbagg.decorators import ndaggregate
 
 @ndaggregate.wrap(
     signature=[
-        (int32[:], int32[:]),
+        (int32[:], int64[:]),
         (int64[:], int64[:]),
         (float32[:], float32[:]),
         (float64[:], float64[:]),
     ]
 )
 def nansum(a, out):
-    asum = a.dtype.type(0)
+    asum = out.dtype.type(0)
     for ai in a:
         if not np.isnan(ai):
             asum += ai

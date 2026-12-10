@@ -14,8 +14,8 @@ _FloatT = TypeVar("_FloatT", np.float64, np.float32)
 # Return types follow numpy's own `sum` stub: `axis=None` reduces to the input's scalar
 # type, an explicit axis returns that scalar or an array of it (a scalar when the axes
 # named cover every dimension), and anything else gets `Any`. As in numpy's stubs,
-# per-dtype widening is not modelled: `nanmax` on int32 returns int64 at runtime, but
-# the stub says int32. Functions whose result dtype is fixed declare it directly —
+# per-dtype widening is not modelled: `nansum` on int16 returns int64 at runtime, as
+# numpy's does, but the stub says int16. Functions whose result dtype is fixed declare it directly —
 # counts and indices are int64, the NaN tests bool. `nanmean`, `nanvar` and `nanstd`
 # return float64 for integer input, which their float overloads don't cover, so it
 # falls through to `Any`.
