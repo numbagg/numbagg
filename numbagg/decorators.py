@@ -53,23 +53,8 @@ def _set_fast_math() -> set[str] | bool:
         return False
 
 
-def _set_cache() -> bool:
-    """https://github.com/numba/numba/issues/4807"""
-    if os.getenv("NUMBAGG_CACHE", "False").lower() in ("true", "1", "t"):
-        warnings.warn(
-            "Numba caching is enabled in numbagg. "
-            "This will likely cause segfaults when used with multiprocessing. "
-            "See https://github.com/numba/numba/issues/4807",
-            UserWarning,
-        )
-        return True
-    else:
-        return False
-
-
 _ALPHABET = "abcdefghijkmnopqrstuvwxyz"
 _FASTMATH = _set_fast_math()
-_ENABLE_CACHE = _set_cache()
 
 
 def ndim(arg: Type) -> int:
@@ -155,9 +140,8 @@ class NumbaBase:
     call compiles just the loop numpy would choose when that choice is certain: when
     its arrays have exactly the dtypes of the first loop they can safely cast to, as a
     float64 array does with a float64 loop, and it passes no output or keyword
-    arguments of its own. Any other call, and every call while numba's disk cache is
-    on, compiles every loop and lets numpy choose, as numba's `guvectorize` does.
-    Results are the same either way.
+    arguments of its own. Any other call compiles every loop and lets numpy choose, as
+    numba's `guvectorize` does. Results are the same either way.
     """
 
     func: Callable[..., Any]
@@ -169,7 +153,6 @@ class NumbaBase:
     ) -> None:
         self.func = func
 
-        self.cache: bool = _ENABLE_CACHE
         self.supports_parallel: bool = supports_parallel
         self._target_cpu: bool = not supports_parallel
         functools.wraps(func)(self)
@@ -215,11 +198,7 @@ class NumbaBase:
         """The loops to compile for a call, given its operands' `_operand_type`s."""
         loops = tuple(self.signature)
         if (
-            # numba's disk cache can be corrupted by processes compiling different
-            # loops of one function at once (numba/numba#10128), and with it each
-            # loop compiles once per machine anyway.
-            self.cache
-            or has_kwargs
+            has_kwargs
             # An output passed positionally.
             or len(operand_types) != len(self._input_dtypes(loops[0]))
             # `in` would compare with `==`, and a float64 dtype equals `None`.
@@ -260,7 +239,6 @@ class NumbaBase:
             self.layout,
             nopython=True,
             target=target,
-            cache=self.cache,
             fastmath=_FASTMATH,
         )
         return vectorize(self.func)
@@ -615,7 +593,6 @@ class groupndreduce(NumbaBase):
             gufunc_sig,
             nopython=True,
             target=target,
-            cache=self.cache,
             fastmath=_FASTMATH,
         )
         return vectorize(self.func)
@@ -965,8 +942,6 @@ class ndreduce(NumbaBase):
                 )
 
         super().__init__(func=func, **kwargs)
-        # numba can't cache the AST-rewritten function on disk.
-        self.cache = False
 
     @cached_property
     def transformed_func(self):

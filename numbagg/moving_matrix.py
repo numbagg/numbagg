@@ -3,7 +3,7 @@
 import numpy as np
 from numba import int64, njit
 
-from .decorators import _ENABLE_CACHE, float_loops, ndmoveexpmatrix, ndmovematrix
+from .decorators import float_loops, ndmoveexpmatrix, ndmovematrix
 
 __all__ = [
     "move_corrmatrix",
@@ -102,7 +102,7 @@ __all__ = [
 
 # Cached alongside the gufuncs that call them: numba can't cache a compiled
 # function whose callees aren't cacheable themselves.
-@njit(cache=_ENABLE_CACHE)
+@njit
 def _first_observation(a, k):
     """First non-NaN observation of variable `k` in `a`, or 0.0 if it has none."""
     for t in range(a.shape[0]):
@@ -112,7 +112,7 @@ def _first_observation(a, k):
     return 0.0
 
 
-@njit(cache=_ENABLE_CACHE)
+@njit
 def _leading_rows_shift(a, n_rows):
     """Per-variable mean of the non-NaN values among the first `n_rows` rows of `a`."""
     n_obs, n_vars = a.shape
@@ -137,7 +137,7 @@ def _leading_rows_shift(a, n_rows):
     return shift
 
 
-@njit(cache=_ENABLE_CACHE)
+@njit
 def _first_observation_shift(a):
     """Per-variable first non-NaN observation of `a`, or 0.0 for an all-NaN variable."""
     n_vars = a.shape[1]
