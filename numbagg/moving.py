@@ -1,13 +1,11 @@
 import numpy as np
-from numba import float32, float64, int64
+from numba import int64
 
-from .decorators import ndmove
+from .decorators import float_loops, ndmove
 from .utils import FloatArrayT
 
 
-@ndmove.wrap(
-    [(float32[:], int64, int64, float32[:]), (float64[:], int64, int64, float64[:])]
-)
+@ndmove.wrap(float_loops(lambda T, R: (T[:], int64, int64, R[:])))
 def move_mean(a: FloatArrayT, window: int, min_count: int, out: FloatArrayT) -> None:
     asum = 0.0
     count = 0
@@ -51,9 +49,7 @@ def move_mean(a: FloatArrayT, window: int, min_count: int, out: FloatArrayT) -> 
         out[i] = asum / count if count >= min_count else np.nan
 
 
-@ndmove.wrap(
-    [(float32[:], int64, int64, float32[:]), (float64[:], int64, int64, float64[:])]
-)
+@ndmove.wrap(float_loops(lambda T, R: (T[:], int64, int64, R[:])))
 def move_sum(a: FloatArrayT, window: int, min_count: int, out: FloatArrayT) -> None:
     asum = 0.0
     count = 0
@@ -97,7 +93,7 @@ def move_sum(a: FloatArrayT, window: int, min_count: int, out: FloatArrayT) -> N
 
 # TODO: pandas doesn't use a `min_count`, which maybe makes sense, but also makes it inconsistent?
 # @ndmove.wrap(
-#     [(float32[:], int64, int64, float32[:]), (float64[:], int64, int64, float64[:])]
+#     float_loops(lambda T, R: (T[:], int64, int64, R[:]))
 # )
 # def move_count(a, window, min_count, out):
 
@@ -116,9 +112,7 @@ def move_sum(a: FloatArrayT, window: int, min_count: int, out: FloatArrayT) -> N
 #         out[i] = count if count >= min_count else np.nan
 
 
-@ndmove.wrap(
-    [(float32[:], int64, int64, float32[:]), (float64[:], int64, int64, float64[:])]
-)
+@ndmove.wrap(float_loops(lambda T, R: (T[:], int64, int64, R[:])))
 def move_std(a: FloatArrayT, window: int, min_count: int, out: FloatArrayT) -> None:
     asum = 0.0
     asum_sq = 0.0
@@ -126,10 +120,10 @@ def move_std(a: FloatArrayT, window: int, min_count: int, out: FloatArrayT) -> N
     min_count = max(min_count, 2)
 
     for i in range(len(a)):
-        ai = a[i]
+        ai = out.dtype.type(a[i])
 
         if i >= window:
-            aold = a[i - window]
+            aold = out.dtype.type(a[i - window])
             if not np.isnan(aold):
                 asum -= aold
                 asum_sq -= aold * aold
@@ -147,9 +141,7 @@ def move_std(a: FloatArrayT, window: int, min_count: int, out: FloatArrayT) -> N
             out[i] = np.nan
 
 
-@ndmove.wrap(
-    [(float32[:], int64, int64, float32[:]), (float64[:], int64, int64, float64[:])]
-)
+@ndmove.wrap(float_loops(lambda T, R: (T[:], int64, int64, R[:])))
 def move_var(a: FloatArrayT, window: int, min_count: int, out: FloatArrayT) -> None:
     asum = 0.0
     asum_sq = 0.0
@@ -157,10 +149,10 @@ def move_var(a: FloatArrayT, window: int, min_count: int, out: FloatArrayT) -> N
     min_count = max(min_count, 2)
 
     for i in range(len(a)):
-        ai = a[i]
+        ai = out.dtype.type(a[i])
 
         if i >= window:
-            aold = a[i - window]
+            aold = out.dtype.type(a[i - window])
             if not np.isnan(aold):
                 asum -= aold
                 asum_sq -= aold * aold
@@ -177,12 +169,7 @@ def move_var(a: FloatArrayT, window: int, min_count: int, out: FloatArrayT) -> N
             out[i] = np.nan
 
 
-@ndmove.wrap(
-    [
-        (float32[:], float32[:], int64, int64, float32[:]),
-        (float64[:], float64[:], int64, int64, float64[:]),
-    ]
-)
+@ndmove.wrap(float_loops(lambda T, R: (T[:], T[:], int64, int64, R[:])))
 def move_cov(
     a: FloatArrayT, b: FloatArrayT, window: int, min_count: int, out: FloatArrayT
 ) -> None:
@@ -195,12 +182,12 @@ def move_cov(
     min_count = max(min_count, 2)
 
     for i in range(len(a)):
-        ai = a[i]
-        bi = b[i]
+        ai = out.dtype.type(a[i])
+        bi = out.dtype.type(b[i])
 
         if i >= window:
-            aold = a[i - window]
-            bold = b[i - window]
+            aold = out.dtype.type(a[i - window])
+            bold = out.dtype.type(b[i - window])
             if not (np.isnan(aold) or np.isnan(bold)):
                 asum -= aold
                 bsum -= bold
@@ -218,12 +205,7 @@ def move_cov(
             out[i] = np.nan
 
 
-@ndmove.wrap(
-    [
-        (float32[:], float32[:], int64, int64, float32[:]),
-        (float64[:], float64[:], int64, int64, float64[:]),
-    ]
-)
+@ndmove.wrap(float_loops(lambda T, R: (T[:], T[:], int64, int64, R[:])))
 def move_corr(
     a: FloatArrayT, b: FloatArrayT, window: int, min_count: int, out: FloatArrayT
 ) -> None:
@@ -237,12 +219,12 @@ def move_corr(
     min_count = max(min_count, 1)
 
     for i in range(len(a)):
-        ai = a[i]
-        bi = b[i]
+        ai = out.dtype.type(a[i])
+        bi = out.dtype.type(b[i])
 
         if i >= window:
-            aold = a[i - window]
-            bold = b[i - window]
+            aold = out.dtype.type(a[i - window])
+            bold = out.dtype.type(b[i - window])
             if not (np.isnan(aold) or np.isnan(bold)):
                 asum -= aold
                 bsum -= bold

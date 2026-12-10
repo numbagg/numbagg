@@ -1,9 +1,9 @@
 """Moving window matrix functions using the decorator pattern."""
 
 import numpy as np
-from numba import float32, float64, int64, njit
+from numba import int64, njit
 
-from .decorators import _ENABLE_CACHE, ndmoveexpmatrix, ndmovematrix
+from .decorators import _ENABLE_CACHE, float_loops, ndmoveexpmatrix, ndmovematrix
 
 __all__ = [
     "move_corrmatrix",
@@ -149,10 +149,7 @@ def _first_observation_shift(a):
 
 @ndmovematrix.wrap(
     signature=(
-        [
-            (float32[:, :], int64, int64, float32[:, :, :]),
-            (float64[:, :], int64, int64, float64[:, :, :]),
-        ],
+        float_loops(lambda T, R: (T[:, :], int64, int64, R[:, :, :])),
         "(m,n),(),()->(m,n,n)",
     )
 )
@@ -277,10 +274,7 @@ def move_corrmatrix(a, window, min_count, out):
 
 @ndmovematrix.wrap(
     signature=(
-        [
-            (float32[:, :], int64, int64, float32[:, :, :]),
-            (float64[:, :], int64, int64, float64[:, :, :]),
-        ],
+        float_loops(lambda T, R: (T[:, :], int64, int64, R[:, :, :])),
         "(m,n),(),()->(m,n,n)",
     )
 )
@@ -373,10 +367,7 @@ def move_covmatrix(a, window, min_count, out):
 
 @ndmoveexpmatrix.wrap(
     signature=(
-        [
-            (float32[:, :], float32[:], float32, float32[:, :, :]),
-            (float64[:, :], float64[:], float64, float64[:, :, :]),
-        ],
+        float_loops(lambda T, R: (T[:, :], R[:], R, R[:, :, :])),
         "(m,n),(m),()->(m,n,n)",
     )
 )
@@ -525,10 +516,7 @@ def move_exp_nancorrmatrix(a, alpha, min_weight, out):
 
 @ndmoveexpmatrix.wrap(
     signature=(
-        [
-            (float32[:, :], float32[:], float32, float32[:, :, :]),
-            (float64[:, :], float64[:], float64, float64[:, :, :]),
-        ],
+        float_loops(lambda T, R: (T[:, :], R[:], R, R[:, :, :])),
         "(m,n),(m),()->(m,n,n)",
     )
 )

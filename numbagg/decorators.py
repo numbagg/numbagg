@@ -115,6 +115,35 @@ def _operand_type(operand: Any) -> np.dtype | type | None:
     return dtype if isinstance(dtype, np.dtype) else None
 
 
+def float_loops(loop: Callable[[Type, Type], Any]) -> list:
+    """The loops of a function whose result is a float, from `loop(input, result)`,
+    each with the result dtype `float_result` gives its input.
+
+    Each input dtype has its own loop, ahead of every dtype it can safely cast to, so
+    numpy picks that loop rather than casting the input. The function converts each
+    value to the result dtype as it reads it, so integer input gets the result of its
+    float64 cast, without that cast's copy. Adding a value to a float accumulator
+    converts it; a function that multiplies values reads each as
+    `out.dtype.type(a[i])`, since a product of two 64-bit integers can overflow.
+    """
+    dtypes = map(
+        np.dtype, ["?", "i1", "u1", "i2", "u2", "i4", "u4", "i8", "u8", "f4", "f8"]
+    )
+    return [
+        loop(numba.from_dtype(d), numba.from_dtype(float_result(d))) for d in dtypes
+    ]
+
+
+def float_result(*dtypes: np.dtype) -> np.dtype:
+    """The result dtype of a float-valued function on arrays of `dtypes`: float64 for
+    bool and integers, as from numpy's `mean`, and otherwise their float type, at
+    least float32."""
+    dtype = np.result_type(*dtypes)
+    if dtype.kind in "biu":
+        return np.dtype(np.float64)
+    return np.result_type(dtype, np.float32)
+
+
 T = TypeVar("T", bound="NumbaBase")
 
 
@@ -456,13 +485,13 @@ class ndmoveexp(NumbaBaseSimple):
         # operands, so a float64 one — which is what `np.broadcast_to` on a Python
         # float, `np.full(n, 0.2)` and `np.float64(0.5)` all are — selects the
         # float64 loop and returns float64 even for float32 input, unlike every
-        # non-exponential moving function. Materialize both in the dtype the input
-        # arrays themselves promote to. Promoting the dtypes rather than the arrays
-        # keeps a non-array input failing on `arr` itself. `np.asarray` rather than
-        # `float` on `min_weight` because it's the cast we need and nothing more:
-        # `min_weight` has no core dimension, so an array of it broadcasts over the
-        # leading dimensions, and `float` would newly reject that.
-        dtype = np.result_type(*(a.dtype for a in arr), np.float32)
+        # non-exponential moving function. Materialize both in the dtype of the
+        # result the input arrays select. Reading the arrays' dtypes rather than
+        # promoting the arrays keeps a non-array input failing on `arr` itself.
+        # `np.asarray` rather than `float` on `min_weight` because it's the cast we
+        # need and nothing more: `min_weight` has no core dimension, so an array of it
+        # broadcasts over the leading dimensions, and `float` would newly reject that.
+        dtype = float_result(*(a.dtype for a in arr))
         min_weight_arr = np.asarray(min_weight, dtype=dtype)
 
         # A 0-d array is a scalar, as it is to numpy.
@@ -1044,7 +1073,7 @@ class ndmoveexpmatrix(NumbaBaseLayout):
         # See the matching note in `ndmoveexp.__call__`: `alpha` and `min_weight` are
         # operands as far as loop selection is concerned, so a float64 one would
         # return float64 even for float32 input.
-        dtype = np.result_type(a.dtype, np.float32)
+        dtype = float_result(a.dtype)
         min_weight_arr = np.asarray(min_weight, dtype=dtype)
         # A 0-d array is a scalar, as it is to numpy.
         if not isinstance(alpha, np.ndarray) or alpha.ndim == 0:
