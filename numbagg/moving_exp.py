@@ -1,15 +1,11 @@
 import numpy as np
-from numba import float32, float64
 
-from .decorators import ndmoveexp
+from .decorators import float_loops, ndmoveexp
 from .utils import FloatArray, FloatArrayT
 
 
 @ndmoveexp.wrap(
-    [
-        (float32[:], float32[:], float32, float32[:]),
-        (float64[:], float64[:], float64, float64[:]),
-    ],
+    float_loops(lambda T, R: (T[:], R[:], R, R[:])),
 )
 def move_exp_nancount(
     a: FloatArrayT, alpha: FloatArray, min_weight: float, out: FloatArrayT
@@ -36,12 +32,7 @@ def move_exp_nancount(
             out[i] = np.nan
 
 
-@ndmoveexp.wrap(
-    [
-        (float32[:], float32[:], float32, float32[:]),
-        (float64[:], float64[:], float64, float64[:]),
-    ]
-)
+@ndmoveexp.wrap(float_loops(lambda T, R: (T[:], R[:], R, R[:])))
 def move_exp_nanmean(
     a: FloatArrayT, alpha: FloatArray, min_weight: float, out: FloatArrayT
 ) -> None:
@@ -72,12 +63,7 @@ def move_exp_nanmean(
             out[i] = np.nan
 
 
-@ndmoveexp.wrap(
-    [
-        (float32[:], float32[:], float32, float32[:]),
-        (float64[:], float64[:], float64, float64[:]),
-    ]
-)
+@ndmoveexp.wrap(float_loops(lambda T, R: (T[:], R[:], R, R[:])))
 def move_exp_nansum(
     a: FloatArrayT, alpha: FloatArray, min_weight: float, out: FloatArrayT
 ) -> None:
@@ -105,12 +91,7 @@ def move_exp_nansum(
             out[i] = np.nan
 
 
-@ndmoveexp.wrap(
-    [
-        (float32[:], float32[:], float32, float32[:]),
-        (float64[:], float64[:], float64, float64[:]),
-    ]
-)
+@ndmoveexp.wrap(float_loops(lambda T, R: (T[:], R[:], R, R[:])))
 def move_exp_nanvar(
     a: FloatArrayT, alpha: FloatArray, min_weight: float, out: FloatArrayT
 ) -> None:
@@ -123,7 +104,7 @@ def move_exp_nanvar(
     sum_x_2 = sum_x = sum_weight = sum_weight_2 = weight = 0.0
 
     for i in range(N):
-        a_i = a[i]
+        a_i = out.dtype.type(a[i])
         alpha_i = alpha[i]
         decay = 1.0 - alpha_i
 
@@ -160,12 +141,7 @@ def move_exp_nanvar(
             out[i] = np.nan
 
 
-@ndmoveexp.wrap(
-    [
-        (float32[:], float32[:], float32, float32[:]),
-        (float64[:], float64[:], float64, float64[:]),
-    ]
-)
+@ndmoveexp.wrap(float_loops(lambda T, R: (T[:], R[:], R, R[:])))
 def move_exp_nanstd(
     a: FloatArrayT, alpha: FloatArray, min_weight: float, out: FloatArrayT
 ) -> None:
@@ -193,7 +169,7 @@ def move_exp_nanstd(
     sum_x_2 = sum_x = sum_weight = sum_weight_2 = weight = 0.0
 
     for i in range(N):
-        a_i = a[i]
+        a_i = out.dtype.type(a[i])
         alpha_i = alpha[i]
         decay = 1.0 - alpha_i
 
@@ -230,12 +206,7 @@ def move_exp_nanstd(
             out[i] = np.nan
 
 
-@ndmoveexp.wrap(
-    [
-        (float32[:], float32[:], float32[:], float32, float32[:]),
-        (float64[:], float64[:], float64[:], float64, float64[:]),
-    ]
-)
+@ndmoveexp.wrap(float_loops(lambda T, R: (T[:], T[:], R[:], R, R[:])))
 def move_exp_nancov(
     a1: FloatArrayT,
     a2: FloatArrayT,
@@ -253,8 +224,8 @@ def move_exp_nancov(
     sum_x1 = sum_x2 = sum_x1x2 = sum_weight = sum_weight_2 = weight = 0.0
 
     for i in range(N):
-        a1_i = a1[i]
-        a2_i = a2[i]
+        a1_i = out.dtype.type(a1[i])
+        a2_i = out.dtype.type(a2[i])
         alpha_i = alpha[i]
         decay = 1.0 - alpha_i
 
@@ -285,12 +256,7 @@ def move_exp_nancov(
             out[i] = np.nan
 
 
-@ndmoveexp.wrap(
-    [
-        (float32[:], float32[:], float32[:], float32, float32[:]),
-        (float64[:], float64[:], float64[:], float64, float64[:]),
-    ]
-)
+@ndmoveexp.wrap(float_loops(lambda T, R: (T[:], T[:], R[:], R, R[:])))
 def move_exp_nancorr(
     a1: FloatArrayT,
     a2: FloatArrayT,
@@ -304,8 +270,8 @@ def move_exp_nancorr(
     weight = sum_x1_2 = sum_x2_2 = 0
 
     for i in range(N):
-        a1_i = a1[i]
-        a2_i = a2[i]
+        a1_i = out.dtype.type(a1[i])
+        a2_i = out.dtype.type(a2[i])
         alpha_i = alpha[i]
         decay = 1.0 - alpha_i
 

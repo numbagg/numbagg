@@ -6,6 +6,7 @@ from numpy.typing import NDArray
 
 from numbagg.decorators import (
     _ENABLE_CACHE,
+    float_loops,
     ndaggregate,
     ndfill,
     ndmatrix,
@@ -107,12 +108,7 @@ def nansum(a, out):
     out[0] = asum
 
 
-@ndaggregate.wrap(
-    signature=[
-        (float32[:], float32[:]),
-        (float64[:], float64[:]),
-    ]
-)
+@ndaggregate.wrap(signature=float_loops(lambda T, R: (T[:], R[:])))
 def nanmean(a, out):
     asum = 0.0
     count = 0
@@ -127,10 +123,7 @@ def nanmean(a, out):
 
 
 @ndaggregate.wrap(
-    signature=[
-        (float32[:], int32, float32[:]),
-        (float64[:], int64, float64[:]),
-    ],
+    signature=float_loops(lambda T, R: (T[:], int64, R[:])),
     supports_ddof=True,
 )
 def nanvar(a: FloatArrayT, ddof: int, out: FloatArrayT) -> None:
@@ -138,7 +131,7 @@ def nanvar(a: FloatArrayT, ddof: int, out: FloatArrayT) -> None:
     # algorithm. And if we don't compute the mean first, we get numerical instability
     # (which our tests capture so is easy to observe).
 
-    asum = 0
+    asum = 0.0
     count = 0
     for ai in a:
         if not np.isnan(ai):
@@ -146,7 +139,7 @@ def nanvar(a: FloatArrayT, ddof: int, out: FloatArrayT) -> None:
             count += 1
     if count > ddof:
         amean = asum / count
-        asum = 0
+        asum = 0.0
         for ai in a:
             if not np.isnan(ai):
                 ai -= amean
@@ -157,14 +150,11 @@ def nanvar(a: FloatArrayT, ddof: int, out: FloatArrayT) -> None:
 
 
 @ndaggregate.wrap(
-    signature=[
-        (float32[:], int32, float32[:]),
-        (float64[:], int64, float64[:]),
-    ],
+    signature=float_loops(lambda T, R: (T[:], int64, R[:])),
     supports_ddof=True,
 )
 def nanstd(a: FloatArrayT, ddof: int, out: FloatArrayT) -> None:
-    asum = 0
+    asum = 0.0
     count = 0
     for ai in a:
         if not np.isnan(ai):
@@ -172,7 +162,7 @@ def nanstd(a: FloatArrayT, ddof: int, out: FloatArrayT) -> None:
             count += 1
     if count > ddof:
         amean = asum / count
-        asum = 0
+        asum = 0.0
         for ai in a:
             if not np.isnan(ai):
                 ai -= amean
@@ -369,7 +359,7 @@ def nanmedian(
 
 @ndmatrix.wrap(
     signature=(
-        [(float32[:, :], float32[:, :]), (float64[:, :], float64[:, :])],
+        float_loops(lambda T, R: (T[:, :], R[:, :])),
         "(n,m)->(n,n)",
     )
 )
@@ -506,7 +496,7 @@ def nancorrmatrix(a: FloatArrayT, out: FloatArrayT) -> None:
 
 @ndmatrix.wrap(
     signature=(
-        [(float32[:, :], float32[:, :]), (float64[:, :], float64[:, :])],
+        float_loops(lambda T, R: (T[:, :], R[:, :])),
         "(n,m)->(n,n)",
     )
 )

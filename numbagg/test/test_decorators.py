@@ -5,6 +5,10 @@ otherwise every loop, leaving numpy to choose. `test_one_loop_matches_every_loop
 checks the first case against the second: on each input, every public function must
 return the same values and dtype, or raise the same error, as when each call compiles
 every loop.
+
+`float_loops` gives each integer dtype a loop of its own that returns float64.
+`test_integer_input_matches_its_float64_cast` checks that integer input picks that
+loop and gets exactly the result of the input cast to float64.
 """
 
 from __future__ import annotations
@@ -150,3 +154,50 @@ def test_float_input_compiles_one_loop(func, clear_numba_cache, monkeypatch):
     # With numba's disk cache on, every call compiles every loop.
     expected = len(func.signature) if func.cache else 1
     assert n_loops == [expected, expected]
+
+
+# The functions whose loops `float_loops` builds.
+FLOAT_FUNCS = [
+    f
+    for f in FUNCS
+    if f.__module__ != "numbagg.funcs"
+    or f.__name__ in ("nanmean", "nanvar", "nanstd", "nancorrmatrix", "nancovmatrix")
+]
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("func", FLOAT_FUNCS, ids=lambda f: f.__name__)
+@pytest.mark.parametrize("dtype", ["?", "i1", "u1", "i2", "u2", "i4", "u4", "i8", "u8"])
+def test_integer_input_matches_its_float64_cast(func, dtype, monkeypatch):
+    compiled_loops = []
+    gufunc = func.gufunc
+
+    def record(*args, **kwargs):
+        compiled = gufunc(*args, **kwargs)
+        compiled_loops.append(compiled.types)
+        return compiled
+
+    rng = np.random.default_rng(0)
+    if dtype == "?":
+        values = rng.integers(0, 2, size=(3, 12))
+    else:
+        # The extremes, whose products overflow 64-bit integers.
+        info = np.iinfo(dtype)
+        # In the dtype, since a list of Python ints would round the uint64 ones.
+        extremes = np.array(
+            [info.min, info.min + 1, 0, 1, info.max - 1, info.max], dtype
+        )
+        values = rng.choice(extremes, (3, 12))
+    arrays = [values.astype(dtype)] * n_data_arrays(func)
+    expected = calls(func, [a.astype("f8") for a in arrays])[0]()
+
+    func._gufunc_for.cache_clear()
+    monkeypatch.setattr(func, "gufunc", record)
+    actual = calls(func, arrays)[0]()
+
+    assert actual.dtype == np.float64
+    assert_array_equal(actual, expected)
+    # The input's own loop, rather than every loop and a cast copy of the input.
+    if not func.cache:
+        [[loop]] = compiled_loops
+        assert loop[0] == np.dtype(dtype).char
