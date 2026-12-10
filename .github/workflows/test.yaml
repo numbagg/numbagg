@@ -70,7 +70,6 @@ jobs:
         run: uv run --python 3.13 python numbagg/test/run_benchmarks.py
 
   nightly:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -83,5 +82,28 @@ jobs:
       - name: Install dependencies and project
         run: uv sync --python 3.13
 
-      - name: Run nightly benchmarks
-        run: uv run --python 3.13 pytest --durations=20 -W error --run-nightly --benchmark-enable
+      - name: Run nightly tests
+        run: uv run --python 3.13 pytest --durations=20 -W error --run-nightly
+
+  benchmark-compare:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    env:
+      UV_PYTHON: "3.13"
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: .base
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+
+      - name: Compare benchmarks with the base branch
+        # Naming the shell adds `pipefail`, so a failed run fails the step.
+        shell: bash
+        run: uv run python numbagg/test/compare_benchmarks.py .base -- --benchmark-max-time=0.25 | tee "$GITHUB_STEP_SUMMARY"
