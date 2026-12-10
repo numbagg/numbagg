@@ -106,4 +106,4 @@ jobs:
       - name: Compare benchmarks with the base branch
         # Naming the shell adds `pipefail`, so a failed run fails the step.
         shell: bash
-        run: uv run python numbagg/test/compare_benchmarks.py .base -- --benchmark-max-time=0.25 | tee -a "$GITHUB_STEP_SUMMARY"
+        run: uv run python numbagg/test/compare_benchmarks.py .base -- --benchmark-max-time=0.25 | tee "$GITHUB_STEP_SUMMARY"
