@@ -127,6 +127,13 @@ def float_result(*dtypes: np.dtype) -> np.dtype:
     return np.result_type(dtype, np.float32)
 
 
+def sum_result(dtype: np.dtype) -> np.dtype:
+    """The dtype of numpy's sum or product of `dtype`: int64 for bool and signed
+    integers, and uint64 for unsigned ones, so that a sum of small integers doesn't
+    overflow."""
+    return np.sum(np.zeros(0, dtype)).dtype
+
+
 def float_loops(loop: Callable[[Type, Type], Any]) -> list:
     """The `dtype_loops` of a float-valued function, with result dtypes from
     `float_result`.
@@ -576,10 +583,13 @@ class groupndreduce(NumbaBase):
         supports_ddof: bool = False,
         supports_bool: bool = True,
         supports_ints: bool = True,
+        result: Callable[[np.dtype], np.dtype] = lambda dtype: dtype,
     ) -> None:
         self.supports_bool: bool = supports_bool
         self.supports_ints: bool = supports_ints
         self.supports_ddof: bool = supports_ddof
+        # The result's dtype, given the values' dtype.
+        self.result = result
         self.func = func
         super().__init__(func=func)
 
@@ -587,15 +597,16 @@ class groupndreduce(NumbaBase):
     def gufunc(self, core_ndim, values_dtype, labels_dtype, *, target: Targets):
         values_type = numba.from_dtype(values_dtype)
         labels_type = numba.from_dtype(labels_dtype)
+        result_type = numba.from_dtype(self.result(values_dtype))
 
         slices = (slice(None),) * core_ndim
         if self.supports_ddof:
             numba_sig: list[NumbaTypes] = [
-                (values_type[slices], labels_type[slices], numba.int64, values_type[:])
+                (values_type[slices], labels_type[slices], numba.int64, result_type[:])
             ]
             gufunc_sig = f"{','.join(2 * [_gufunc_arg_str(numba_sig[0][0])])},(),(z)"
         else:
-            numba_sig = [(values_type[slices], labels_type[slices], values_type[:])]
+            numba_sig = [(values_type[slices], labels_type[slices], result_type[:])]
             gufunc_sig = f"{','.join(2 * [_gufunc_arg_str(numba_sig[0][0])])},(z)"
 
         vectorize: Callable[..., GUFunc | Any] = numba.guvectorize(
@@ -623,29 +634,6 @@ class groupndreduce(NumbaBase):
             raise TypeError(
                 "labels must be an integer array; it's expected to have already been factorized with a function such as `pd.factorize`"
             )
-
-        # We need to be careful that we don't overflow `counts` in the grouping
-        # function. So the labels need to be a big enough integer type to hold the
-        # maximum possible count, since we generate the counts array based on the labels
-        # dtype. (We're over-estimating a bit here, because `values` might be over
-        # multiple dimensions, we could refine it down; would need to consider for
-        # axis being None or a tuple, though.)
-        if np.iinfo(labels.dtype).max < values.size:
-            # The dtype has to stay signed: negative labels mean "not in any group", so
-            # widening into an unsigned dtype would turn them into huge positive labels.
-            dtype = next(
-                np.dtype(candidate)
-                for candidate in (np.int16, np.int32, np.int64)
-                if np.iinfo(candidate).max >= values.size
-            )
-            logger.debug(
-                f"values' size {values.size} is greater than the max of {labels.dtype}. "
-                f"We're casting the labels array to a larger dtype {dtype} to avoid the risk of overflow. "
-                "It would be possible to implement this differently, so if the copy is a memory or "
-                "performance issue, please raise an issue in numbagg, and we can "
-                "consider approaches to avoid this."
-            )
-            labels = labels.astype(dtype)
 
         if values.dtype == np.bool_:
             if not self.supports_bool:
@@ -679,10 +667,8 @@ class groupndreduce(NumbaBase):
         # Use a float type when the function doesn't support the input type.
         if not self.supports_ints and np.issubdtype(values.dtype, np.integer):
             values_dtype = np.dtype(np.float64)
-            result_dtype: np.dtype = np.dtype(np.float64)
         else:
             values_dtype = values.dtype
-            result_dtype = values.dtype
 
         if axis is None:
             if values.shape != labels.shape:
@@ -717,7 +703,7 @@ class groupndreduce(NumbaBase):
         # Different functions initialize with different values — e.g. `sum` uses 0,
         # while `prod` uses 1. So we don't initialize with a value here, and instead
         # rely on the function to do so.
-        result = np.empty(broadcast_shape + (num_labels,), result_dtype)
+        result = np.empty(broadcast_shape + (num_labels,), self.result(values_dtype))
         args: tuple = (values, labels)
 
         if self.supports_ddof:

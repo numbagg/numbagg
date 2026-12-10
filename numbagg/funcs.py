@@ -12,6 +12,7 @@ from numbagg.decorators import (
     ndmatrix,
     ndquantile,
     ndreduce,
+    sum_result,
 )
 
 from .utils import AxisLike, FloatArrayT, NumericArray, NumericArrayT
@@ -71,13 +72,7 @@ def nancount(a: NumericArrayT, out: NumericArrayT) -> None:
     out[0] = non_missing
 
 
-def _sum_result(dtype: np.dtype) -> np.dtype:
-    """The dtype of numpy's sum of `dtype`: int64 for bool and signed integers, and
-    uint64 for unsigned ones, so that a sum of small integers doesn't overflow."""
-    return np.sum(np.zeros(0, dtype)).dtype
-
-
-@ndaggregate.wrap(signature=dtype_loops(lambda T, R: (T[:], R[:]), _sum_result))
+@ndaggregate.wrap(signature=dtype_loops(lambda T, R: (T[:], R[:]), sum_result))
 def nansum(a, out):
     asum = out.dtype.type(0)
     for ai in a:
