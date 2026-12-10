@@ -33,8 +33,6 @@ def run_benchmarks(checkout: Path, json_path: Path, pytest_args: list[str]) -> N
             "pytest",
             "numbagg/test",
             "-q",
-            "-p",
-            "no:cacheprovider",
             "--run-nightly",
             "--benchmark-enable",
             "--benchmark-only",
@@ -54,7 +52,7 @@ def times(json_paths: list[Path]) -> dict[str, float]:
     runs: dict[str, list[float]] = defaultdict(list)
     for path in json_paths:
         for benchmark in json.loads(path.read_text())["benchmarks"]:
-            shape = benchmark["params"].get("shape")
+            shape = (benchmark["params"] or {}).get("shape")
             label = f"`{benchmark['name']}`" + (f" {tuple(shape)}" if shape else "")
             runs[label].append(benchmark["stats"]["min"])
     return {label: median(values) for label, values in runs.items()}
@@ -119,8 +117,11 @@ def main() -> None:
 
     with tempfile.TemporaryDirectory() as tmp:
         paths: dict[str, list[Path]] = {"base": [], "head": []}
+        sides = [("base", args.base), ("head", Path.cwd())]
         for i in range(args.runs):
-            for side, checkout in [("base", args.base), ("head", Path.cwd())]:
+            # Alternating which checkout goes first balances out drift in the
+            # machine's speed over the runs.
+            for side, checkout in sides if i % 2 == 0 else sides[::-1]:
                 path = Path(tmp) / f"{side}-{i}.json"
                 run_benchmarks(checkout, path, args.pytest_args)
                 paths[side].append(path)
