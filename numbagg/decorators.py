@@ -103,6 +103,9 @@ def gufunc_string_signature(
 def _operand_type(operand: Any) -> np.dtype | type | None:
     """What numpy picks a gufunc loop by: an array's or numpy scalar's dtype, or the type
     of a Python scalar. `None` for anything else, such as a list or a pandas array."""
+    # numpy 1 also weighs a Python int's value, so one outside int32 is left to numpy.
+    if type(operand) is int and not -(2**31) <= operand < 2**31:
+        return None
     if type(operand) in (bool, int, float, complex):
         return type(operand)
     dtype = getattr(operand, "dtype", None)
@@ -119,9 +122,10 @@ class NumbaBase:
     out by `layout`, such as `"(n),()->(n)"`. Each loop takes 50-100ms to compile, so a
     call compiles just the loop numpy would choose when that choice is certain: when
     its arrays have exactly the dtypes of the first loop they can safely cast to, as a
-    float64 array does with a float64 loop, and the call passes no keyword arguments
-    of its own. Any other call compiles every loop and lets numpy choose, as numba's
-    `guvectorize` does. Results are the same either way.
+    float64 array does with a float64 loop, and it passes no output or keyword
+    arguments of its own. Any other call, and every call while numba's disk cache is
+    on, compiles every loop and lets numpy choose, as numba's `guvectorize` does.
+    Results are the same either way.
     """
 
     func: Callable[..., Any]
@@ -179,8 +183,17 @@ class NumbaBase:
     def _loops(self, operand_types: tuple, has_kwargs: bool) -> tuple:
         """The loops to compile for a call, given its operands' `_operand_type`s."""
         loops = tuple(self.signature)
-        # `in` would compare with `==`, and a float64 dtype equals `None`.
-        if has_kwargs or any(t is None for t in operand_types):
+        if (
+            # numba's disk cache can be corrupted by processes compiling different
+            # loops of one function at once (numba/numba#10128), and with it each
+            # loop compiles once per machine anyway.
+            self.cache
+            or has_kwargs
+            # An output passed positionally.
+            or len(operand_types) != len(self._input_dtypes(loops[0]))
+            # `in` would compare with `==`, and a float64 dtype equals `None`.
+            or any(t is None for t in operand_types)
+        ):
             return loops
         for loop in loops:
             # A Python scalar fits any numeric operand of a loop, so only the operands
@@ -429,13 +442,17 @@ class ndmoveexp(NumbaBaseSimple):
         (axis,) = axis_tuple
 
         # `alpha` and `min_weight` parameterize the decay; like `window` on the
-        # windowed functions they describe the operation rather than the data. So the
-        # dtype the input arrays promote to selects the loop, and with it the output
-        # dtype, and both are materialized in that dtype. Promoting the dtypes rather
-        # than the arrays keeps a non-array input failing on `arr` itself. `np.asarray`
-        # rather than `float` on `min_weight` because it's the cast we need and nothing
-        # more: `min_weight` has no core dimension, so an array of it broadcasts over
-        # the leading dimensions, and `float` would newly reject that.
+        # windowed functions they describe the operation rather than the data, so
+        # they shouldn't decide the output dtype. But both reach the gufunc as full
+        # operands, so a float64 one — which is what `np.broadcast_to` on a Python
+        # float, `np.full(n, 0.2)` and `np.float64(0.5)` all are — selects the
+        # float64 loop and returns float64 even for float32 input, unlike every
+        # non-exponential moving function. Materialize both in the dtype the input
+        # arrays themselves promote to. Promoting the dtypes rather than the arrays
+        # keeps a non-array input failing on `arr` itself. `np.asarray` rather than
+        # `float` on `min_weight` because it's the cast we need and nothing more:
+        # `min_weight` has no core dimension, so an array of it broadcasts over the
+        # leading dimensions, and `float` would newly reject that.
         dtype = np.result_type(*(a.dtype for a in arr), np.float32)
         min_weight_arr = np.asarray(min_weight, dtype=dtype)
 
@@ -1011,7 +1028,9 @@ class ndmoveexpmatrix(NumbaBaseLayout):
         # obs_axis=-2 (preserved as time dimension), vars_axis=-1 (duplicated to matrix dims)
 
         # Handle alpha parameter - broadcast to observations dimension (second-to-last).
-        # See the matching note in `ndmoveexp.__call__`.
+        # See the matching note in `ndmoveexp.__call__`: `alpha` and `min_weight` are
+        # operands as far as loop selection is concerned, so a float64 one would
+        # return float64 even for float32 input.
         dtype = np.result_type(a.dtype, np.float32)
         min_weight_arr = np.asarray(min_weight, dtype=dtype)
         # A 0-d array is a scalar, as it is to numpy.

@@ -79,8 +79,11 @@ def calls(func, arrays):
         return [
             lambda: func(*arrays, axis=-1),
             lambda: func(*arrays, ddof=np.int64(0), axis=-1),
+            lambda: func(*arrays, ddof=2**31, axis=-1),
         ]
     variants = [lambda: func(*arrays, axis=-1)]
+    if isinstance(func, ndreduce):
+        variants.append(lambda: func(*arrays, np.empty(3), axis=-1))
     if not isinstance(arrays[0], np.ndarray):
         # Without an axis to move, these reach the gufunc unconverted.
         variants += [lambda: func(*arrays), lambda: func(*arrays, axis=())]
@@ -129,22 +132,18 @@ def test_one_loop_matches_every_loop(func, monkeypatch):
 
 @pytest.mark.parametrize("func", FUNCS, ids=lambda f: f.__name__)
 def test_float_input_compiles_one_loop(func, monkeypatch):
-    requested = []
-    base, reduce = NumbaBase.gufunc, ndreduce.gufunc
+    n_loops = []
+    gufunc = func.gufunc
 
-    def record(self, loops, *, target):
-        requested.append(loops)
-        return base(self, loops, target=target)
+    def record(*args, **kwargs):
+        compiled = gufunc(*args, **kwargs)
+        # The parallel target returns a numpy ufunc, the cpu one numba's wrapper.
+        n_loops.append(getattr(compiled, "ufunc", compiled).ntypes)
+        return compiled
 
-    def record_reduce(self, core_ndim, loops, *, target):
-        requested.append(loops)
-        return reduce(self, core_ndim, loops, target=target)
-
-    monkeypatch.setattr(NumbaBase, "gufunc", record)
-    monkeypatch.setattr(ndreduce, "gufunc", record_reduce)
+    monkeypatch.setattr(func, "gufunc", record)
     for dtype in ["f4", "f8"]:
         arrays = [np.arange(1, 13).reshape(3, 4).astype(dtype)] * n_data_arrays(func)
         calls(func, arrays)[0]()
 
-    assert requested
-    assert all(len(loops) == 1 for loops in requested)
+    assert n_loops == [1, 1]
