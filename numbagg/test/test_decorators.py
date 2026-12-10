@@ -151,9 +151,7 @@ def test_float_input_compiles_one_loop(func, clear_numba_cache, monkeypatch):
         arrays = [np.arange(1, 13).reshape(3, 4).astype(dtype)] * n_data_arrays(func)
         calls(func, arrays)[0]()
 
-    # With numba's disk cache on, every call compiles every loop.
-    expected = len(func.signature) if func.cache else 1
-    assert n_loops == [expected, expected]
+    assert n_loops == [1, 1]
 
 
 # The functions whose loops `float_loops` builds.
@@ -198,6 +196,5 @@ def test_integer_input_matches_its_float64_cast(func, dtype, monkeypatch):
     assert actual.dtype == np.float64
     assert_array_equal(actual, expected)
     # The input's own loop, rather than every loop and a cast copy of the input.
-    if not func.cache:
-        [[loop]] = compiled_loops
-        assert loop[0] == np.dtype(dtype).char
+    [[loop]] = compiled_loops
+    assert loop[0] == np.dtype(dtype).char

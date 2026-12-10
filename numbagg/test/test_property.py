@@ -13,9 +13,8 @@ from .conftest import COMPARISONS
 
 pytestmark = pytest.mark.nightly
 
-# Numba compiles each gufunc on its first call, and numbagg leaves numba's on-disk
-# cache off by default (`NUMBAGG_CACHE`), so every process pays that cost afresh.
-# No fixed per-example deadline survives it on a cold runner.
+# Numba compiles each gufunc on its first call in every process, and no fixed
+# per-example deadline survives that compile on a cold runner.
 no_deadline = settings(deadline=None)
 
 

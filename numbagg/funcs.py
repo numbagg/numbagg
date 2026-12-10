@@ -5,7 +5,6 @@ from numba import bool_, float64, int64, njit
 from numpy.typing import NDArray
 
 from numbagg.decorators import (
-    _ENABLE_CACHE,
     dtype_loops,
     float_loops,
     ndaggregate,
@@ -32,7 +31,7 @@ from .utils import AxisLike, FloatArrayT, NumericArray, NumericArrayT
 # accumulated values on the scale of the spread rather than the scale of the data.
 # The accumulators are float64 for the same reason the moving functions promote:
 # a float32 `val_i * val_i` holds only ~7 digits of a number around 1e16.
-@njit(cache=_ENABLE_CACHE)
+@njit
 def _first_valid_per_var(a):
     """First non-NaN observation of each variable (row), as float64; 0.0 if none."""
     n_vars = a.shape[0]
