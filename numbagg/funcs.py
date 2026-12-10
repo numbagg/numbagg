@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import numpy as np
-from numba import bool_, float32, float64, int32, int64, njit
+from numba import bool_, float64, int64, njit
 from numpy.typing import NDArray
 
 from numbagg.decorators import (
     _ENABLE_CACHE,
+    dtype_loops,
     float_loops,
     ndaggregate,
     ndfill,
@@ -44,14 +45,7 @@ def _first_valid_per_var(a):
     return shift
 
 
-@ndaggregate.wrap(
-    signature=[
-        (int32[:], bool_[:]),
-        (int64[:], bool_[:]),
-        (float32[:], bool_[:]),
-        (float64[:], bool_[:]),
-    ]
-)
+@ndaggregate.wrap(signature=dtype_loops(lambda T, R: (T[:], bool_[:])))
 def allnan(a: NumericArray, out: NumericArray) -> None:
     out[0] = True
     for ai in a:
@@ -60,14 +54,7 @@ def allnan(a: NumericArray, out: NumericArray) -> None:
             return
 
 
-@ndaggregate.wrap(
-    signature=[
-        (int32[:], bool_[:]),
-        (int64[:], bool_[:]),
-        (float32[:], bool_[:]),
-        (float64[:], bool_[:]),
-    ]
-)
+@ndaggregate.wrap(signature=dtype_loops(lambda T, R: (T[:], bool_[:])))
 def anynan(a: NumericArray, out: NumericArray) -> None:
     out[0] = False
     for ai in a:
@@ -76,14 +63,7 @@ def anynan(a: NumericArray, out: NumericArray) -> None:
             return
 
 
-@ndaggregate.wrap(
-    signature=[
-        (int32[:], int64[:]),
-        (int64[:], int64[:]),
-        (float32[:], int64[:]),
-        (float64[:], int64[:]),
-    ]
-)
+@ndaggregate.wrap(signature=dtype_loops(lambda T, R: (T[:], int64[:])))
 def nancount(a: NumericArrayT, out: NumericArrayT) -> None:
     non_missing = 0
     for ai in a:
@@ -92,16 +72,15 @@ def nancount(a: NumericArrayT, out: NumericArrayT) -> None:
     out[0] = non_missing
 
 
-@ndaggregate.wrap(
-    signature=[
-        (int32[:], int32[:]),
-        (int64[:], int64[:]),
-        (float32[:], float32[:]),
-        (float64[:], float64[:]),
-    ]
-)
+def _sum_result(dtype: np.dtype) -> np.dtype:
+    """The dtype of numpy's sum of `dtype`: int64 for bool and signed integers, and
+    uint64 for unsigned ones, so that a sum of small integers doesn't overflow."""
+    return np.sum(np.zeros(0, dtype)).dtype
+
+
+@ndaggregate.wrap(signature=dtype_loops(lambda T, R: (T[:], R[:]), _sum_result))
 def nansum(a, out):
-    asum = a.dtype.type(0)
+    asum = out.dtype.type(0)
     for ai in a:
         if not np.isnan(ai):
             asum += ai
@@ -173,7 +152,7 @@ def nanstd(a: FloatArrayT, ddof: int, out: FloatArrayT) -> None:
 
 
 @ndreduce.wrap(
-    [int64(int32), int64(int64), int64(float32), int64(float64)],
+    dtype_loops(lambda T, R: int64(T)),
     # https://github.com/numba/numba/issues/7350
     supports_parallel=False,
 )
@@ -195,7 +174,7 @@ def nanargmax(a):
 
 
 @ndreduce.wrap(
-    [int64(int32), int64(int64), int64(float32), int64(float64)],
+    dtype_loops(lambda T, R: int64(T)),
     # https://github.com/numba/numba/issues/7350
     supports_parallel=False,
 )
@@ -214,7 +193,7 @@ def nanargmin(a):
 
 
 @ndreduce.wrap(
-    [int64(int32), int64(int64), float32(float32), float64(float64)],
+    dtype_loops(lambda T, R: R(T)),
     # https://github.com/numba/numba/issues/7350
     supports_parallel=False,
 )
@@ -237,7 +216,7 @@ def nanmax(a):
 
 
 @ndreduce.wrap(
-    [int64(int32), int64(int64), float32(float32), float64(float64)],
+    dtype_loops(lambda T, R: R(T)),
     # https://github.com/numba/numba/issues/7350
     supports_parallel=False,
 )
