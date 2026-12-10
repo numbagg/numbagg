@@ -100,8 +100,6 @@ __all__ = [
 # variable's first non-NaN observation.
 
 
-# Cached alongside the gufuncs that call them: numba can't cache a compiled
-# function whose callees aren't cacheable themselves.
 @njit
 def _first_observation(a, k):
     """First non-NaN observation of variable `k` in `a`, or 0.0 if it has none."""
