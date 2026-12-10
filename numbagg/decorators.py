@@ -100,33 +100,43 @@ def _operand_type(operand: Any) -> np.dtype | type | None:
     return dtype if isinstance(dtype, np.dtype) else None
 
 
-def float_loops(loop: Callable[[Type, Type], Any]) -> list:
-    """The loops of a function whose result is a float, from `loop(input, result)`,
-    each with the result dtype `float_result` gives its input.
+def dtype_loops(
+    loop: Callable[[Type, Type], Any],
+    result: Callable[[np.dtype], np.dtype] = lambda dtype: dtype,
+) -> list:
+    """A function's loops, one per bool, integer and float dtype, from
+    `loop(input, result)`, each with the dtype `result` gives its input.
 
     Each input dtype has its own loop, ahead of every dtype it can safely cast to, so
-    numpy picks that loop rather than casting the input. The function converts each
-    value to the result dtype as it reads it, so integer input gets the result of its
-    float64 cast, without that cast's copy. Adding a value to a float accumulator
-    converts it; a function that multiplies values reads each as
-    `out.dtype.type(a[i])`, since a product of two 64-bit integers can overflow.
+    numpy picks that loop rather than casting the input.
     """
     dtypes = map(
         np.dtype, ["?", "i1", "u1", "i2", "u2", "i4", "u4", "i8", "u8", "f4", "f8"]
     )
-    return [
-        loop(numba.from_dtype(d), numba.from_dtype(float_result(d))) for d in dtypes
-    ]
+    return [loop(numba.from_dtype(d), numba.from_dtype(result(d))) for d in dtypes]
 
 
 def float_result(*dtypes: np.dtype) -> np.dtype:
     """The result dtype of a float-valued function on arrays of `dtypes`: float64 for
     bool and integers, as from numpy's `mean`, and otherwise their float type, at
-    least float32."""
+    least float32. The exponential decorators give it their arrays' dtypes, to choose
+    the dtype of `alpha` and `min_weight`."""
     dtype = np.result_type(*dtypes)
     if dtype.kind in "biu":
         return np.dtype(np.float64)
     return np.result_type(dtype, np.float32)
+
+
+def float_loops(loop: Callable[[Type, Type], Any]) -> list:
+    """The `dtype_loops` of a float-valued function, with result dtypes from
+    `float_result`.
+
+    The function converts each value to float64 as it reads it, so integer input gets
+    the result of its float64 cast, without that cast's copy. Adding a value to a
+    float accumulator converts it; a function that multiplies values reads each as
+    `out.dtype.type(a[i])`, since a product of two 64-bit integers can overflow.
+    """
+    return dtype_loops(loop, float_result)
 
 
 T = TypeVar("T", bound="NumbaBase")
