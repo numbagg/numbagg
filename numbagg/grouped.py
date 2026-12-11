@@ -144,8 +144,10 @@ def group_nanvar(
     # Two passes — means first, then squared deviations from them — as in
     # `funcs.nanvar`. The one-pass `sum(x^2) - sum(x)^2 / n` cancels
     # catastrophically when values share a large offset, even going negative.
-    means = np.zeros(out.shape, dtype=values.dtype)
-    sums_of_squares = np.zeros(out.shape, dtype=values.dtype)
+    # Accumulate in float64 regardless of input dtype: a float32 sum over a large
+    # group loses enough precision that the mean's error dominates the variance.
+    means = np.zeros(out.shape, dtype=np.float64)
+    sums_of_squares = np.zeros(out.shape, dtype=np.float64)
     counts = np.zeros(out.shape, dtype=np.int64)
 
     for indices in np.ndindex(values.shape):
@@ -188,8 +190,10 @@ def group_nanstd(
     # Two passes — means first, then squared deviations from them — as in
     # `funcs.nanvar`. The one-pass `sum(x^2) - sum(x)^2 / n` cancels
     # catastrophically when values share a large offset, even going negative.
-    means = np.zeros(out.shape, dtype=values.dtype)
-    sums_of_squares = np.zeros(out.shape, dtype=values.dtype)
+    # Accumulate in float64 regardless of input dtype: a float32 sum over a large
+    # group loses enough precision that the mean's error dominates the variance.
+    means = np.zeros(out.shape, dtype=np.float64)
+    sums_of_squares = np.zeros(out.shape, dtype=np.float64)
     counts = np.zeros(out.shape, dtype=np.int64)
 
     for indices in np.ndindex(values.shape):

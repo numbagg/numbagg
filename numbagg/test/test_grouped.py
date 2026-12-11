@@ -688,6 +688,20 @@ def test_group_var_std_large_offset(func, np_func, dtype, ddof):
     assert_allclose(result, expected, rtol=1e-5)
 
 
+@pytest.mark.parametrize(
+    "func, np_func", [(group_nanvar, np.nanvar), (group_nanstd, np.nanstd)]
+)
+def test_group_var_std_large_float32_group(func, np_func):
+    # Accumulating a large float32 group's sum in float32 skews its mean enough to
+    # dominate the variance (≈56 instead of ≈1 here).
+    rng = np.random.default_rng(0)
+    values = (1e4 + rng.standard_normal(100_000)).astype(np.float32)
+    labels = np.zeros(values.shape, dtype=np.int64)
+    result = func(values, labels)
+    expected = np_func(values.astype(np.float64))
+    assert_allclose(result, [expected], rtol=1e-3)
+
+
 @pytest.mark.parametrize("func", GROUPED_FUNCS)
 def test_num_labels_below_max_label_raises(func):
     """An undersized `num_labels` is refused rather than writing past the result.
