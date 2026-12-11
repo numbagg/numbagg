@@ -13,7 +13,7 @@ from numbagg import (
     move_exp_nanvar,
 )
 
-from .conftest import COMPARISONS
+from .conftest import COMPARISONS, n_data_arrays
 
 
 @pytest.mark.parametrize(
@@ -245,7 +245,6 @@ def test_move_exp_nans_var(func_n, alpha):
     expected = np.array([True, True])
     assert_allclose(result, expected)
 
-    # # NEXT: why does this return a different result to the one above??
     array = np.array([0.95, np.nan, 1.0])
     result = np.isnan(func(*[array] * n, alpha=alpha))
     expected = np.array([True, True, False])
@@ -443,10 +442,6 @@ def test_move_exp_axis_empty(axis):
     assert_array_equal(result, array)
 
 
-# `move_exp_nancorr` and `move_exp_nancov` take two arrays; everything else takes one.
-_MOVE_EXP_NARGS = {move_exp_nancorr: 2, move_exp_nancov: 2}
-
-
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 @pytest.mark.parametrize("func", MOVE_EXP_FUNCS, ids=lambda func: func.__name__)
 def test_move_exp_dtype_preservation(func, dtype):
@@ -455,7 +450,7 @@ def test_move_exp_dtype_preservation(func, dtype):
     # selected the float64 loop and every function here returned float64 for
     # float32 input, unlike the windowed functions.
     array = np.random.default_rng(0).standard_normal(20).astype(dtype)
-    n = _MOVE_EXP_NARGS.get(func, 1)
+    n = n_data_arrays(func)
 
     assert func(*[array] * n, alpha=0.2).dtype == dtype
 
@@ -471,7 +466,7 @@ def test_move_exp_dtype_is_set_by_the_data_not_the_decay_parameters(func, dtype)
     # 2-D data so that `alpha_nd` is genuinely ND: with 1-D data it would be
     # identical to `alpha_1d` and the per-element `alpha` path would go untested.
     array = np.random.default_rng(0).standard_normal((4, 20)).astype(dtype)
-    args = [array] * _MOVE_EXP_NARGS.get(func, 1)
+    args = [array] * n_data_arrays(func)
     alpha_1d = np.full(20, 0.2)
     alpha_nd = np.full(array.shape, 0.2)
 

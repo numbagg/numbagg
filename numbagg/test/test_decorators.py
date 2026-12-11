@@ -31,6 +31,8 @@ from numbagg.decorators import (
     ndreduce,
 )
 
+from .conftest import n_data_arrays
+
 DTYPES = ["?", "i1", "i2", "u2", "i4", "i8", "u8", "f2", "f4", "f8", ">f4", ">i8"]
 DTYPES += ["c16", "O", "M8[ns]"]
 PAIR_DTYPES = ["?", "i2", "u2", "i4", "u8", "f2", "f4", "f8"]
@@ -43,14 +45,6 @@ FUNCS = list(
         if isinstance(f, NumbaBase) and not isinstance(f, groupndreduce | ndfill)
     )
 )
-
-
-def n_data_arrays(func) -> int:
-    if isinstance(func, ndmove | ndmoveexp):
-        n_arrays = sum(getattr(t, "ndim", 0) > 0 for t in func.signature[0][:-1])
-        # `ndmoveexp` also passes `alpha` as an array.
-        return n_arrays - isinstance(func, ndmoveexp)
-    return 1
 
 
 def calls(func, arrays):
