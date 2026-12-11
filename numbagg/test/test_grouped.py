@@ -672,6 +672,36 @@ def test_group_nanmean_bool():
     assert_almost_equal(result, expected)
 
 
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("ddof", [0, 1])
+@pytest.mark.parametrize(
+    "func, np_func", [(group_nanvar, np.nanvar), (group_nanstd, np.nanstd)]
+)
+def test_group_var_std_large_offset(func, np_func, dtype, ddof):
+    # A large common offset makes the one-pass `E[x^2] - E[x]^2` formula cancel
+    # catastrophically: float64 returned 0 and float32 a negative variance.
+    offset = 1e9 if dtype == np.float64 else 1e4
+    values = (offset + np.array([1, 2, 3, np.nan, 4, 6, 8])).astype(dtype)
+    labels = np.array([0, 0, 0, 0, 1, 1, 1])
+    result = func(values, labels, ddof=ddof)
+    expected = [np_func(values[:4], ddof=ddof), np_func(values[4:], ddof=ddof)]
+    assert_allclose(result, expected, rtol=1e-5)
+
+
+@pytest.mark.parametrize(
+    "func, np_func", [(group_nanvar, np.nanvar), (group_nanstd, np.nanstd)]
+)
+def test_group_var_std_large_float32_group(func, np_func):
+    # Accumulating a large float32 group's sum in float32 skews its mean enough to
+    # dominate the variance (≈56 instead of ≈1 here).
+    rng = np.random.default_rng(0)
+    values = (1e4 + rng.standard_normal(100_000)).astype(np.float32)
+    labels = np.zeros(values.shape, dtype=np.int64)
+    result = func(values, labels)
+    expected = np_func(values.astype(np.float64))
+    assert_allclose(result, [expected], rtol=1e-3)
+
+
 @pytest.mark.parametrize("func", GROUPED_FUNCS)
 def test_num_labels_below_max_label_raises(func):
     """An undersized `num_labels` is refused rather than writing past the result.
