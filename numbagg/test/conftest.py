@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import functools
+import gc
 import logging
 import warnings
 from collections.abc import Callable
@@ -658,7 +659,13 @@ def rs():
 @pytest.fixture
 def clear_numba_cache(func):
     if hasattr(func, "gufunc"):
+        # `gufunc` holds the compiled gufuncs, and `_gufunc_for` each call's choice of
+        # them.
         func.gufunc.cache_clear()
+        func._gufunc_for.cache_clear()
+        # The cleared gufuncs sit in reference cycles. Freeing them now keeps that
+        # work out of the compile `test_benchmark_compile` times.
+        gc.collect()
     else:
         # Functions like `nanmedian` are wrappers, so we can't clear a cache
         pytest.skip(f"Can't clear cache for {func}")

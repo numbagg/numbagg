@@ -1,16 +1,18 @@
 from __future__ import annotations
 
 import numpy as np
-from numba import bool_, float32, float64, int32, int64, njit
+from numba import bool_, float64, int64, njit
 from numpy.typing import NDArray
 
 from numbagg.decorators import (
-    _ENABLE_CACHE,
+    dtype_loops,
+    float_loops,
     ndaggregate,
     ndfill,
     ndmatrix,
     ndquantile,
     ndreduce,
+    sum_result,
 )
 
 from .utils import AxisLike, FloatArrayT, NumericArray, NumericArrayT
@@ -30,7 +32,7 @@ from .utils import AxisLike, FloatArrayT, NumericArray, NumericArrayT
 # accumulated values on the scale of the spread rather than the scale of the data.
 # The accumulators are float64 for the same reason the moving functions promote:
 # a float32 `val_i * val_i` holds only ~7 digits of a number around 1e16.
-@njit(cache=_ENABLE_CACHE)
+@njit
 def _first_valid_per_var(a):
     """First non-NaN observation of each variable (row), as float64; 0.0 if none."""
     n_vars = a.shape[0]
@@ -43,14 +45,7 @@ def _first_valid_per_var(a):
     return shift
 
 
-@ndaggregate.wrap(
-    signature=[
-        (int32[:], bool_[:]),
-        (int64[:], bool_[:]),
-        (float32[:], bool_[:]),
-        (float64[:], bool_[:]),
-    ]
-)
+@ndaggregate.wrap(signature=dtype_loops(lambda T, R: (T[:], bool_[:])))
 def allnan(a: NumericArray, out: NumericArray) -> None:
     out[0] = True
     for ai in a:
@@ -59,14 +54,7 @@ def allnan(a: NumericArray, out: NumericArray) -> None:
             return
 
 
-@ndaggregate.wrap(
-    signature=[
-        (int32[:], bool_[:]),
-        (int64[:], bool_[:]),
-        (float32[:], bool_[:]),
-        (float64[:], bool_[:]),
-    ]
-)
+@ndaggregate.wrap(signature=dtype_loops(lambda T, R: (T[:], bool_[:])))
 def anynan(a: NumericArray, out: NumericArray) -> None:
     out[0] = False
     for ai in a:
@@ -75,14 +63,7 @@ def anynan(a: NumericArray, out: NumericArray) -> None:
             return
 
 
-@ndaggregate.wrap(
-    signature=[
-        (int32[:], int64[:]),
-        (int64[:], int64[:]),
-        (float32[:], int64[:]),
-        (float64[:], int64[:]),
-    ]
-)
+@ndaggregate.wrap(signature=dtype_loops(lambda T, R: (T[:], int64[:])))
 def nancount(a: NumericArrayT, out: NumericArrayT) -> None:
     non_missing = 0
     for ai in a:
@@ -91,28 +72,16 @@ def nancount(a: NumericArrayT, out: NumericArrayT) -> None:
     out[0] = non_missing
 
 
-@ndaggregate.wrap(
-    signature=[
-        (int32[:], int32[:]),
-        (int64[:], int64[:]),
-        (float32[:], float32[:]),
-        (float64[:], float64[:]),
-    ]
-)
+@ndaggregate.wrap(signature=dtype_loops(lambda T, R: (T[:], R[:]), sum_result))
 def nansum(a, out):
-    asum = a.dtype.type(0)
+    asum = out.dtype.type(0)
     for ai in a:
         if not np.isnan(ai):
             asum += ai
     out[0] = asum
 
 
-@ndaggregate.wrap(
-    signature=[
-        (float32[:], float32[:]),
-        (float64[:], float64[:]),
-    ]
-)
+@ndaggregate.wrap(signature=float_loops(lambda T, R: (T[:], R[:])))
 def nanmean(a, out):
     asum = 0.0
     count = 0
@@ -127,10 +96,7 @@ def nanmean(a, out):
 
 
 @ndaggregate.wrap(
-    signature=[
-        (float32[:], int32, float32[:]),
-        (float64[:], int64, float64[:]),
-    ],
+    signature=float_loops(lambda T, R: (T[:], int64, R[:])),
     supports_ddof=True,
 )
 def nanvar(a: FloatArrayT, ddof: int, out: FloatArrayT) -> None:
@@ -138,7 +104,7 @@ def nanvar(a: FloatArrayT, ddof: int, out: FloatArrayT) -> None:
     # algorithm. And if we don't compute the mean first, we get numerical instability
     # (which our tests capture so is easy to observe).
 
-    asum = 0
+    asum = 0.0
     count = 0
     for ai in a:
         if not np.isnan(ai):
@@ -146,7 +112,7 @@ def nanvar(a: FloatArrayT, ddof: int, out: FloatArrayT) -> None:
             count += 1
     if count > ddof:
         amean = asum / count
-        asum = 0
+        asum = 0.0
         for ai in a:
             if not np.isnan(ai):
                 ai -= amean
@@ -157,14 +123,11 @@ def nanvar(a: FloatArrayT, ddof: int, out: FloatArrayT) -> None:
 
 
 @ndaggregate.wrap(
-    signature=[
-        (float32[:], int32, float32[:]),
-        (float64[:], int64, float64[:]),
-    ],
+    signature=float_loops(lambda T, R: (T[:], int64, R[:])),
     supports_ddof=True,
 )
 def nanstd(a: FloatArrayT, ddof: int, out: FloatArrayT) -> None:
-    asum = 0
+    asum = 0.0
     count = 0
     for ai in a:
         if not np.isnan(ai):
@@ -172,7 +135,7 @@ def nanstd(a: FloatArrayT, ddof: int, out: FloatArrayT) -> None:
             count += 1
     if count > ddof:
         amean = asum / count
-        asum = 0
+        asum = 0.0
         for ai in a:
             if not np.isnan(ai):
                 ai -= amean
@@ -183,14 +146,15 @@ def nanstd(a: FloatArrayT, ddof: int, out: FloatArrayT) -> None:
 
 
 @ndreduce.wrap(
-    [int64(int32), int64(int64), int64(float32), int64(float64)],
+    dtype_loops(lambda T, R: int64(T)),
     # https://github.com/numba/numba/issues/7350
     supports_parallel=False,
 )
 def nanargmax(a):
     if not a.size:
         raise ValueError("All-NaN slice encountered")
-    amax = -np.inf
+    # A floating sentinel would round large integers and turn adjacent values into ties.
+    amax = a.dtype.type(0)
     idx = -1
     for i, ai in enumerate(a.flat):
         # Much slower, by 3-4x to use this construction:
@@ -204,14 +168,14 @@ def nanargmax(a):
 
 
 @ndreduce.wrap(
-    [int64(int32), int64(int64), int64(float32), int64(float64)],
+    dtype_loops(lambda T, R: int64(T)),
     # https://github.com/numba/numba/issues/7350
     supports_parallel=False,
 )
 def nanargmin(a):
     if not a.size:
         raise ValueError("All-NaN slice encountered")
-    amin = np.inf
+    amin = a.dtype.type(0)
     idx = -1
     for i, ai in enumerate(a.flat):
         if ai < amin or (idx == -1 and not np.isnan(ai)):
@@ -223,7 +187,7 @@ def nanargmin(a):
 
 
 @ndreduce.wrap(
-    [int64(int32), int64(int64), float32(float32), float64(float64)],
+    dtype_loops(lambda T, R: R(T)),
     # https://github.com/numba/numba/issues/7350
     supports_parallel=False,
 )
@@ -232,20 +196,21 @@ def nanmax(a):
         raise ValueError(
             "zero-size array to reduction operation fmax which has no identity"
         )
-    amax = -np.inf
+    amax = a.dtype.type(0)
     all_missing = True
     for ai in a.flat:
         # If we check for `isnan` here, the function becomes much slower (by about 4x!)
-        if ai >= amax:
+        if ai > amax or (all_missing and not np.isnan(ai)):
             amax = ai
             all_missing = False
     if all_missing:
-        amax = np.nan
-    return amax
+        return np.nan
+    else:
+        return amax
 
 
 @ndreduce.wrap(
-    [int64(int32), int64(int64), float32(float32), float64(float64)],
+    dtype_loops(lambda T, R: R(T)),
     # https://github.com/numba/numba/issues/7350
     supports_parallel=False,
 )
@@ -254,15 +219,16 @@ def nanmin(a):
         raise ValueError(
             "zero-size array to reduction operation fmin which has no identity"
         )
-    amin = np.inf
+    amin = a.dtype.type(0)
     all_missing = True
     for ai in a.flat:
-        if ai <= amin:
+        if ai < amin or (all_missing and not np.isnan(ai)):
             amin = ai
             all_missing = False
     if all_missing:
-        amin = np.nan
-    return amin
+        return np.nan
+    else:
+        return amin
 
 
 @ndquantile.wrap(([(float64[:], float64[:], float64[:])], "(n),(m)->(m)"))
@@ -292,7 +258,10 @@ def nanquantile(
             continue
         rank = (valid_obs - 1) * quantile[i]
         ranks[i] = rank
-        indexes[i] = [int(np.floor(rank)), int(np.ceil(rank))]
+        # numpy takes the neighbour above the floor even when the rank is a whole
+        # number, so an infinite neighbour reaches the interpolation below
+        floor_index = int(np.floor(rank))
+        indexes[i] = [floor_index, min(floor_index + 1, valid_obs - 1)]
 
     # `partition` is similar to a `sort`, but only ensures that the indexes passed to
     # kth are in the correct positions
@@ -309,7 +278,14 @@ def nanquantile(
 
         floor_val, ceil_val = sorted[indexes[i]]
 
-        result = floor_val + proportion * (ceil_val - floor_val)
+        # Match `np.nanquantile`'s two-sided linear interpolation, including the NaN
+        # it returns when an infinite endpoint makes the difference `inf - inf` or
+        # multiplies it by zero
+        diff = ceil_val - floor_val
+        if proportion < 0.5:
+            result = floor_val + diff * proportion
+        else:
+            result = ceil_val - diff * (1 - proportion)
 
         out[i] = result
 
@@ -317,36 +293,42 @@ def nanquantile(
 @ndfill.wrap()
 def bfill(a: NumericArrayT, limit: int, out: NumericArrayT) -> None:
     """Backward fill missing values."""
-    lives_remaining = limit
-    current = np.nan
+    # Start below zero so leading gaps, with no value to fill from, stay NaN.
+    lives_remaining = -1
+    current = a.dtype.type(0)
     # Ugly `range` expression, but can't do 'enumerate(reversed(a))', and adding a
     # `list` will cause a copy.
     for i in range(len(a) - 1, -1, -1):
         val = a[i]
         if np.isnan(val):  # Always False for integers, True for float NaN
-            if lives_remaining <= 0:
-                current = np.nan
             lives_remaining -= 1
         else:
             lives_remaining = limit
             current = val
+        # A single unconditional write keeps the loop branch-light; `current` stays in
+        # the input dtype so observed integers are written exactly.
         out[i] = current
+        if lives_remaining < 0:
+            out[i] = np.nan
 
 
 @ndfill.wrap()
 def ffill(a: NumericArrayT, limit: int, out: NumericArrayT) -> None:
     """Forward fill missing values."""
-    lives_remaining = limit
-    current = np.nan
+    # Start below zero so leading gaps, with no value to fill from, stay NaN.
+    lives_remaining = -1
+    current = a.dtype.type(0)
     for i, val in enumerate(a):
         if np.isnan(val):  # Always False for integers, True for float NaN
-            if lives_remaining <= 0:
-                current = np.nan
             lives_remaining -= 1
         else:
             lives_remaining = limit
             current = val
+        # A single unconditional write keeps the loop branch-light; `current` stays in
+        # the input dtype so observed integers are written exactly.
         out[i] = current
+        if lives_remaining < 0:
+            out[i] = np.nan
 
 
 count = nancount
@@ -360,7 +342,7 @@ def nanmedian(
 
 @ndmatrix.wrap(
     signature=(
-        [(float32[:, :], float32[:, :]), (float64[:, :], float64[:, :])],
+        float_loops(lambda T, R: (T[:, :], R[:, :])),
         "(n,m)->(n,n)",
     )
 )
@@ -497,7 +479,7 @@ def nancorrmatrix(a: FloatArrayT, out: FloatArrayT) -> None:
 
 @ndmatrix.wrap(
     signature=(
-        [(float32[:, :], float32[:, :]), (float64[:, :], float64[:, :])],
+        float_loops(lambda T, R: (T[:, :], R[:, :])),
         "(n,m)->(n,n)",
     )
 )

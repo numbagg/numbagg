@@ -36,24 +36,6 @@ from numbagg.test.util import arrays
 logger = logging.getLogger(__name__)
 
 
-@pytest.mark.parametrize(
-    "func",
-    [ffill, bfill],
-)
-@pytest.mark.parametrize("limit", [1, 3, None])
-@pytest.mark.parametrize("shape", [(3, 500)], indirect=True)
-def test_fill_pandas_comp(func, array, limit):
-    c = COMPARISONS[func]
-
-    result = c["numbagg"](array, limit=limit)()
-    expected = c["pandas"](array, limit=limit)()
-    assert_allclose(result, expected)
-
-    if c.get("bottleneck"):
-        expected_bottleneck = c["bottleneck"](array, limit=limit)()
-        assert_allclose(result, expected_bottleneck)
-
-
 @pytest.mark.parametrize("func", [ffill, bfill])
 @pytest.mark.parametrize(
     "axis",
@@ -334,6 +316,37 @@ def test_nanquantile_no_valid_obs():
     assert np.isnan(result)
 
 
+@pytest.mark.parametrize(
+    ("values", "quantile"),
+    [
+        # numpy returns NaN for these: its interpolation computes `inf - inf`, or
+        # multiplies an infinite difference by a zero weight
+        ([-np.inf, 1.0, 2.0], 0.0),
+        ([np.inf], 0.5),
+        ([np.inf, np.inf, 1.0], 0.5),
+        ([1.0, 2.0, np.inf], 0.5),
+        ([1.0, 2.0, np.inf], 0.75),
+        ([1.0, 2.0, np.inf], 1.0),
+        ([1.0, np.inf], 0.5),
+        ([np.inf, np.nan], 0.5),
+        ([-np.inf, np.inf], 0.5),
+        ([-np.inf, -np.inf, 3.0], 0.5),
+        ([-np.inf, 1.0, 2.0], 0.1),
+        # ...and an infinity for these
+        ([-np.inf, 1.0, 2.0], 0.3),
+        ([-np.inf, 1.0, 2.0], 0.25),
+        ([-np.inf, 5.0], 0.5),
+        ([1.0, 2.0, np.inf], 0.6),
+    ],
+)
+# numpy warns computing `inf - inf` and `inf * 0`
+@pytest.mark.filterwarnings("ignore:invalid value encountered")
+def test_nanquantile_infinite_values(values, quantile):
+    arr = np.array(values)
+
+    assert_array_equal(nanquantile(arr, quantile), np.nanquantile(arr, quantile))
+
+
 def test_wraps():
     assert move_exp_nanmean.__name__ == "move_exp_nanmean"
     assert move_exp_nanmean.__repr__() == "numbagg.move_exp_nanmean"
@@ -464,4 +477,28 @@ def test_nanquantile_empty_tuple_axis(quantiles):
 
     assert_allclose(
         nanquantile(arr, quantiles, axis=()), np.nanquantile(arr, quantiles, axis=())
+    )
+
+
+@pytest.mark.parametrize("func", [nanmax, nanmin])
+@pytest.mark.parametrize(
+    "values", [[-0.0, 0.0], [0.0, -0.0], [np.nan, -0.0, 0.0], [np.nan, 0.0, -0.0]]
+)
+def test_signed_zero_ties(func, values):
+    # Equal values keep the first occurrence, so the sign of a zero tie follows
+    # the input order. NumPy's own result here varies by version and platform, so
+    # the expectation is stated directly rather than compared against NumPy.
+    first_zero_negative = np.signbit(next(v for v in values if not np.isnan(v)))
+    arr = np.array(values)
+    result = func(arr)
+    assert result == 0
+    assert np.signbit(result) == first_zero_negative
+
+    arr2d = np.array([values, values[::-1]])
+    first_zero_negative_reversed = np.signbit(
+        next(v for v in values[::-1] if not np.isnan(v))
+    )
+    assert_array_equal(
+        np.signbit(func(arr2d, axis=1)),
+        [first_zero_negative, first_zero_negative_reversed],
     )

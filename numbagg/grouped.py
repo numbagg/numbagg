@@ -1,12 +1,17 @@
 import numpy as np
 
-from .decorators import groupndreduce
+from .decorators import groupndreduce, sum_result
 from .utils import FloatArray, GenericArray, IntArray
+
+
+def _int64_result(dtype: np.dtype) -> np.dtype:
+    """The result dtype of counts and positions, whatever the values' dtype."""
+    return np.dtype(np.int64)
 
 
 @groupndreduce.wrap(supports_ints=False)
 def group_nanmean(values: GenericArray, labels: IntArray, out: GenericArray) -> None:
-    counts = np.zeros(out.shape, dtype=labels.dtype)
+    counts = np.zeros(out.shape, dtype=np.int64)
     out[:] = 0.0
 
     for indices in np.ndindex(values.shape):
@@ -27,7 +32,7 @@ def group_nanmean(values: GenericArray, labels: IntArray, out: GenericArray) -> 
             out[label] /= count
 
 
-@groupndreduce.wrap()
+@groupndreduce.wrap(result=sum_result)
 def group_nansum(values: GenericArray, labels: IntArray, out: GenericArray) -> None:
     out[:] = 0
     for indices in np.ndindex(values.shape):
@@ -40,7 +45,7 @@ def group_nansum(values: GenericArray, labels: IntArray, out: GenericArray) -> N
             out[label] += value
 
 
-@groupndreduce.wrap()
+@groupndreduce.wrap(result=_int64_result)
 def group_nancount(values: GenericArray, labels: IntArray, out: GenericArray) -> None:
     out[:] = 0
     for indices in np.ndindex(values.shape):
@@ -51,45 +56,32 @@ def group_nancount(values: GenericArray, labels: IntArray, out: GenericArray) ->
             out[label] += 1
 
 
-@groupndreduce.wrap()
+@groupndreduce.wrap(result=_int64_result)
 def group_nanargmax(values: GenericArray, labels: IntArray, out: GenericArray) -> None:
-    max_values = np.full(out.shape, np.nan)
-    flat_idx = 0
-    for indices in np.ndindex(values.shape):
+    max_values = np.empty(out.shape, dtype=values.dtype)
+    # -1 until the group has a value, and for a group that never does.
+    out[:] = -1
+    for flat_idx, indices in enumerate(np.ndindex(values.shape)):
         value = values[indices]
         label = labels[indices]
         if label >= 0 and not np.isnan(value):
-            if np.isnan(max_values[label]) or value > max_values[label]:
+            if out[label] == -1 or value > max_values[label]:
                 max_values[label] = value
                 out[label] = flat_idx
-        flat_idx += 1
-    # If the max value for any label is still NaN (no valid data points), set it to NaN
-    # We could instead set the array at the start to be `NaN` — would need to benchmark
-    # which is faster.
-
-    # I'm quite confused why, but this raises a warning, so we do the full_loop instead.
-    #
-    #   out[np.isnan(max_values)] = np.nan
-    for idx in np.ndindex(out.shape):
-        if np.isnan(max_values[idx]):
-            out[idx] = np.nan
 
 
-@groupndreduce.wrap()
+@groupndreduce.wrap(result=_int64_result)
 def group_nanargmin(values: GenericArray, labels: IntArray, out: GenericArray) -> None:
-    min_values = np.full(out.shape, np.nan)
-    flat_idx = 0
-    for indices in np.ndindex(values.shape):
+    min_values = np.empty(out.shape, dtype=values.dtype)
+    # -1 until the group has a value, and for a group that never does.
+    out[:] = -1
+    for flat_idx, indices in enumerate(np.ndindex(values.shape)):
         value = values[indices]
         label = labels[indices]
         if label >= 0 and not np.isnan(value):
-            if np.isnan(min_values[label]) or value < min_values[label]:
+            if out[label] == -1 or value < min_values[label]:
                 min_values[label] = value
                 out[label] = flat_idx
-        flat_idx += 1
-    for idx in np.ndindex(out.shape):
-        if np.isnan(min_values[idx]):
-            out[idx] = np.nan
 
 
 @groupndreduce.wrap()
@@ -121,7 +113,7 @@ def group_nanlast(values: GenericArray, labels: IntArray, out: GenericArray) -> 
             out[label] = values[indices]
 
 
-@groupndreduce.wrap()
+@groupndreduce.wrap(result=sum_result)
 def group_nanprod(values: GenericArray, labels: IntArray, out: GenericArray) -> None:
     out[:] = 1
     for indices in np.ndindex(values.shape):
@@ -132,7 +124,7 @@ def group_nanprod(values: GenericArray, labels: IntArray, out: GenericArray) -> 
             out[label] *= values[indices]
 
 
-@groupndreduce.wrap()
+@groupndreduce.wrap(result=sum_result)
 def group_nansum_of_squares(
     values: GenericArray, labels: IntArray, out: GenericArray
 ) -> None:
@@ -154,7 +146,7 @@ def group_nanvar(
     # catastrophically when values share a large offset, even going negative.
     means = np.zeros(out.shape, dtype=values.dtype)
     sums_of_squares = np.zeros(out.shape, dtype=values.dtype)
-    counts = np.zeros(out.shape, dtype=labels.dtype)
+    counts = np.zeros(out.shape, dtype=np.int64)
 
     for indices in np.ndindex(values.shape):
         label = labels[indices]
@@ -198,7 +190,7 @@ def group_nanstd(
     # catastrophically when values share a large offset, even going negative.
     means = np.zeros(out.shape, dtype=values.dtype)
     sums_of_squares = np.zeros(out.shape, dtype=values.dtype)
-    counts = np.zeros(out.shape, dtype=labels.dtype)
+    counts = np.zeros(out.shape, dtype=np.int64)
 
     for indices in np.ndindex(values.shape):
         label = labels[indices]
@@ -235,38 +227,32 @@ def group_nanstd(
 
 @groupndreduce.wrap()
 def group_nanmin(values: GenericArray, labels: IntArray, out: GenericArray) -> None:
-    # Floats could save an allocation by writing directly to `out`
-    min_values = np.full(out.shape, np.nan)
+    out[:] = np.nan
+    have_seen_value = np.zeros(out.shape, dtype=np.bool_)
 
     for indices in np.ndindex(values.shape):
         label = labels[indices]
         if label < 0:
             continue
         value = values[indices]
-        if not np.isnan(value) and (
-            np.isnan(min_values[label]) or value < min_values[label]
-        ):
-            min_values[label] = value
-
-    out[:] = min_values
+        if not np.isnan(value) and (not have_seen_value[label] or value < out[label]):
+            out[label] = value
+            have_seen_value[label] = True
 
 
 @groupndreduce.wrap()
 def group_nanmax(values: GenericArray, labels: IntArray, out: GenericArray) -> None:
-    # Floats could save an allocation by writing directly to `out`
-    max_values = np.full(out.shape, np.nan)
+    out[:] = np.nan
+    have_seen_value = np.zeros(out.shape, dtype=np.bool_)
 
     for indices in np.ndindex(values.shape):
         label = labels[indices]
         if label < 0:
             continue
         value = values[indices]
-        if not np.isnan(value) and (
-            np.isnan(max_values[label]) or value > max_values[label]
-        ):
-            max_values[label] = value
-
-    out[:] = max_values
+        if not np.isnan(value) and (not have_seen_value[label] or value > out[label]):
+            out[label] = value
+            have_seen_value[label] = True
 
 
 @groupndreduce.wrap()

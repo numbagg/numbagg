@@ -15,6 +15,8 @@ IntArray: TypeAlias = NDArray[np.int64] | NDArray[np.int32]
 FloatArray: TypeAlias = NDArray[np.float64] | NDArray[np.float32]
 NumericArray: TypeAlias = IntArray | FloatArray
 GenericArray: TypeAlias = NumericArray | NDArray[np.bool_]
+# What the float-valued functions also accept, returning float64 for it.
+IntegerArray: TypeAlias = NDArray[np.integer[Any]] | NDArray[np.bool_]
 # numpy's own declaration of `axis`; `normalize_axis` turns any of them into a tuple.
 AxisLike: TypeAlias = SupportsIndex | Sequence[SupportsIndex]
 
