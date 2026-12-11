@@ -316,6 +316,37 @@ def test_nanquantile_no_valid_obs():
     assert np.isnan(result)
 
 
+@pytest.mark.parametrize(
+    ("values", "quantile"),
+    [
+        # numpy returns NaN for these: its interpolation computes `inf - inf`, or
+        # multiplies an infinite difference by a zero weight
+        ([-np.inf, 1.0, 2.0], 0.0),
+        ([np.inf], 0.5),
+        ([np.inf, np.inf, 1.0], 0.5),
+        ([1.0, 2.0, np.inf], 0.5),
+        ([1.0, 2.0, np.inf], 0.75),
+        ([1.0, 2.0, np.inf], 1.0),
+        ([1.0, np.inf], 0.5),
+        ([np.inf, np.nan], 0.5),
+        ([-np.inf, np.inf], 0.5),
+        ([-np.inf, -np.inf, 3.0], 0.5),
+        ([-np.inf, 1.0, 2.0], 0.1),
+        # ...and an infinity for these
+        ([-np.inf, 1.0, 2.0], 0.3),
+        ([-np.inf, 1.0, 2.0], 0.25),
+        ([-np.inf, 5.0], 0.5),
+        ([1.0, 2.0, np.inf], 0.6),
+    ],
+)
+# numpy warns computing `inf - inf` and `inf * 0`
+@pytest.mark.filterwarnings("ignore:invalid value encountered")
+def test_nanquantile_infinite_values(values, quantile):
+    arr = np.array(values)
+
+    assert_array_equal(nanquantile(arr, quantile), np.nanquantile(arr, quantile))
+
+
 def test_wraps():
     assert move_exp_nanmean.__name__ == "move_exp_nanmean"
     assert move_exp_nanmean.__repr__() == "numbagg.move_exp_nanmean"
