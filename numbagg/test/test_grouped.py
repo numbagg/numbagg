@@ -1,7 +1,7 @@
 import numpy as np
 import pandas as pd
 import pytest
-from numpy.testing import assert_allclose, assert_almost_equal
+from numpy.testing import assert_allclose, assert_almost_equal, assert_array_equal
 
 from numbagg import GROUPED_FUNCS
 from numbagg.grouped import (
@@ -26,18 +26,16 @@ from numbagg.test.conftest import COMPARISONS
 
 def pandas_idxmax(grouped):
     """
-    `SeriesGroupBy.idxmax` equivalent which returns `NaN` for all-NA groups.
-
-    numbagg's `group_nanargmax` returns `NaN` for a group with no valid values.
-    pandas deprecated that behavior in 2.1 and, as of 3.0, raises `ValueError`
-    instead, so we only call `idxmax` on groups which have a valid value.
+    `SeriesGroupBy.idxmax` equivalent which returns -1 for all-NA groups, as numbagg's
+    `group_nanargmax` does. pandas raises `ValueError` on such a group, so we only
+    call `idxmax` on groups which have a valid value.
     """
-    return grouped.agg(lambda x: x.idxmax() if x.notna().any() else np.nan)
+    return grouped.agg(lambda x: x.idxmax() if x.notna().any() else -1)
 
 
 def pandas_idxmin(grouped):
     """As `pandas_idxmax`, for `group_nanargmin`."""
-    return grouped.agg(lambda x: x.idxmin() if x.notna().any() else np.nan)
+    return grouped.agg(lambda x: x.idxmin() if x.notna().any() else -1)
 
 
 FUNCTIONS = [
@@ -120,8 +118,10 @@ def test_values_fixture_dtype(values, dtype):
     assert values.dtype == dtype
 
 
-@pytest.mark.parametrize("numbagg_func, pandas_func, _", FUNCTIONS)
-def test_group_pandas_comparison(values, labels, numbagg_func, pandas_func, _, dtype):
+@pytest.mark.parametrize("numbagg_func, pandas_func, numpy_func", FUNCTIONS)
+def test_group_pandas_comparison(
+    values, labels, numbagg_func, pandas_func, numpy_func, dtype
+):
     """
     Old test approach, directly parametrizing over functions. Can be removed once we're
     confident the new approach covers everything.
@@ -139,10 +139,10 @@ def test_group_pandas_comparison(values, labels, numbagg_func, pandas_func, _, d
             pytest.skip(f"{numbagg_func} doesn't support bools")
 
     result = numbagg_func(values, labels)
-    if dtype in [np.int32, np.int64]:
-        # A function which supports ints carries the values dtype through to the
-        # result, so the `int32` parametrization has to come back as `int32`.
-        assert result.dtype == dtype
+    if dtype != np.bool_ and numpy_func is not None:
+        # numpy's dtype for the same reduction, such as int32 for the maximum of int32
+        # values and int64 for their sum.
+        assert result.dtype == np.asarray(numpy_func(values)).dtype
     assert_almost_equal(result, expected.values)
 
 
@@ -255,7 +255,7 @@ def test_groupby_mean_types(dtype):
     [
         (group_nansum, lambda x: x.sum(), 0),
         (group_nanprod, lambda x: x.prod(), 1),
-        (group_nanargmin, pandas_idxmin, np.nan),
+        (group_nanargmin, pandas_idxmin, -1),
     ],
 )
 def test_groupby_empty_numeric_operations(numbagg_func, pandas_func, exp):
@@ -393,6 +393,40 @@ def test_numeric_int_nancount():
     assert_almost_equal(result, np.array([3, 2]))
 
 
+@pytest.mark.parametrize(
+    "dtype", ["?", "i1", "u1", "i2", "u2", "i4", "u4", "i8", "u8", "f4", "f8"]
+)
+def test_counts_sums_and_positions_past_the_values_dtype(dtype):
+    """A group with more values than a small integer dtype holds, and a value whose
+    square it can't hold."""
+    n = 70_000
+    values = np.ones(n, dtype)
+    values[n - 20] = 0
+    if dtype != "?":
+        values[n - 10] = 16
+    # Group 0 has all but the last five values, group 1 those five, and group 2 none.
+    labels = np.zeros(n, np.int64)
+    labels[-5:] = 1
+    groups = [values[:-5], values[-5:], values[:0]]
+
+    def positions(numpy_func):
+        return np.array([numpy_func(groups[0]), n - 5 + numpy_func(groups[1]), -1])
+
+    expected = {
+        group_nancount: np.array([n - 5, 5, 0], np.int64),
+        group_nansum: np.array([np.sum(group) for group in groups]),
+        group_nansum_of_squares: np.array(
+            [np.sum(group.astype(np.sum(group).dtype) ** 2) for group in groups]
+        ),
+        group_nanargmax: positions(np.argmax),
+        group_nanargmin: positions(np.argmin),
+    }
+    for func, exp in expected.items():
+        result = func(values, labels, num_labels=3)
+        assert result.dtype == exp.dtype, repr(func)
+        assert_array_equal(result, exp, err_msg=repr(func))
+
+
 def test_numeric_int_nanmean():
     values = np.array([1, 2, 3, 4, 5, 6], dtype=np.int32)
     labels = np.array([0, 0, 0, 1, 1, 2], dtype=np.int32)
@@ -465,10 +499,8 @@ def test_int8_again(labels_dtype, func):
 @pytest.mark.parametrize("func", [group_nansum, group_nanmean])
 def test_negative_labels_with_narrow_label_dtype(dtype, func):
     """
-    Negative labels are still skipped when the labels array is too narrow to hold the
-    count and so gets upcast — the upcast dtype must stay signed.
+    Negative labels are skipped when there are more values than the labels dtype holds.
     """
-    # One more value than the labels dtype can count, which is what triggers the upcast.
     n = int(np.iinfo(dtype).max) + 1
     values = np.ones(n)
     labels = np.zeros(n, dtype=dtype)
@@ -487,9 +519,7 @@ def test_negative_labels_with_narrow_label_dtype(dtype, func):
 @pytest.mark.parametrize("func", [group_nansum, group_nanmean])
 def test_max_label_with_narrow_label_dtype(dtype, func):
     """
-    A label at the labels dtype's maximum doesn't overflow the `num_labels` add. No
-    upcast happens here — `values.size` is well under the dtype's max — so this covers
-    a different path from `test_negative_labels_with_narrow_label_dtype`.
+    A label at the labels dtype's maximum doesn't overflow the `num_labels` add.
     """
     max_label = int(np.iinfo(dtype).max)
     values = np.ones(10)
