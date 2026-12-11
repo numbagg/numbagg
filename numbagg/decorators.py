@@ -127,6 +127,8 @@ def float_result(*dtypes: np.dtype) -> np.dtype:
     return np.result_type(dtype, np.float32)
 
 
+# Cached, since the grouped functions ask for it on every call.
+@cache
 def sum_result(dtype: np.dtype) -> np.dtype:
     """The dtype of numpy's sum or product of `dtype`: int64 for bool and signed
     integers, and uint64 for unsigned ones, so that a sum of small integers doesn't
