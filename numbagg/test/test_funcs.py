@@ -324,38 +324,32 @@ def test_nanquantile_no_valid_obs():
 
 
 @pytest.mark.parametrize(
-    "values",
+    ("values", "quantile"),
     [
-        [np.inf, np.nan],
-        [np.inf, np.inf, 1.0],
-        [-np.inf, -np.inf, 3.0],
-        [-np.inf, 5.0],
-        [1.0, np.inf],
-        [-np.inf, np.inf],
+        # numpy returns NaN for these, since its interpolation computes
+        # `inf - inf` or `inf * 0`
+        ([-np.inf, 1.0, 2.0], 0.0),
+        ([np.inf], 0.5),
+        ([np.inf, np.inf, 1.0], 0.5),
+        ([1.0, 2.0, np.inf], 0.75),
+        ([1.0, 2.0, np.inf], 1.0),
+        ([np.inf, np.nan], 0.5),
+        ([-np.inf, np.inf], 0.5),
+        # ...and an infinity for these
+        ([-np.inf, 1.0, 2.0], 0.25),
+        ([1.0, 2.0, np.inf], 0.5),
+        ([-np.inf, 5.0], 0.5),
+        ([1.0, np.inf], 0.5),
+        ([-np.inf, -np.inf, 3.0], 0.5),
+        ([1.0, 2.0, 3.0, np.inf], 0.9),
     ],
 )
-# numpy warns computing the `-inf` against `inf` median, which is NaN for both
+# numpy warns computing `inf - inf` and `inf * 0`
 @pytest.mark.filterwarnings("ignore:invalid value encountered")
-def test_nanmedian_infinite_values(values):
-    # Interpolating as `floor + p * (ceil - floor)` computes `inf - inf` when an
-    # endpoint is infinite, so a median that is plainly infinite came back NaN.
+def test_nanquantile_infinite_values(values, quantile):
     arr = np.array(values)
 
-    assert_array_equal(nanmedian(arr), np.nanmedian(arr))
-
-
-@pytest.mark.parametrize(
-    ("values", "quantile", "expected"),
-    [
-        ([1.0, 2.0, np.inf], 1.0, np.inf),
-        ([-np.inf, 1.0, 2.0], 0.0, -np.inf),
-        ([-np.inf, 1.0, 2.0], 0.25, -np.inf),
-        ([1.0, 2.0, np.inf], 0.75, np.inf),
-        ([np.inf], 0.5, np.inf),
-    ],
-)
-def test_nanquantile_infinite_values(values, quantile, expected):
-    assert nanquantile(np.array(values), quantile) == expected
+    assert_array_equal(nanquantile(arr, quantile), np.nanquantile(arr, quantile))
 
 
 def test_wraps():

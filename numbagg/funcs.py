@@ -292,7 +292,10 @@ def nanquantile(
             continue
         rank = (valid_obs - 1) * quantile[i]
         ranks[i] = rank
-        indexes[i] = [int(np.floor(rank)), int(np.ceil(rank))]
+        # numpy takes the neighbour above the floor even when the rank is a whole
+        # number, so an infinite neighbour reaches the interpolation below
+        floor_index = int(np.floor(rank))
+        indexes[i] = [floor_index, min(floor_index + 1, valid_obs - 1)]
 
     # `partition` is similar to a `sort`, but only ensures that the indexes passed to
     # kth are in the correct positions
@@ -309,16 +312,14 @@ def nanquantile(
 
         floor_val, ceil_val = sorted[indexes[i]]
 
-        if floor_val == ceil_val:
-            # Also covers a rank that lands on an infinity, where the difference
-            # below would be `inf - inf`
-            result = floor_val
-        elif np.isinf(floor_val) or np.isinf(ceil_val):
-            # The weighted form keeps an infinite endpoint, and is NaN only for
-            # `-inf` against `inf`
-            result = (1 - proportion) * floor_val + proportion * ceil_val
+        # Match `np.nanquantile`'s two-sided linear interpolation, including the NaN
+        # it returns when an infinite endpoint makes the difference `inf - inf` or
+        # multiplies it by zero
+        diff = ceil_val - floor_val
+        if proportion < 0.5:
+            result = floor_val + diff * proportion
         else:
-            result = floor_val + proportion * (ceil_val - floor_val)
+            result = ceil_val - diff * (1 - proportion)
 
         out[i] = result
 
