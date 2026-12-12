@@ -50,6 +50,9 @@ uv run pytest numbagg/test/test_funcs.py
 uv run python numbagg/test/run_benchmarks.py
 ```
 
+### Performance changes
+CI's `benchmark-compare` job times only the inputs `test_benchmark.py` builds: float64, plus bool for the grouped extrema. A change to the dtype or code path a kernel runs on for any other input passes CI unmeasured. When authoring or reviewing such a change, time the affected functions on that input at the base and at the head, put the numbers in the PR, and add a benchmark case for the input.
+
 ### Test Configuration
 - Tests are configured in `conftest.py` files (root and test directory)
 - Custom markers: `slow` (skipped by `--skip-slow`), `nightly` (skipped unless `--run-nightly` is passed)
