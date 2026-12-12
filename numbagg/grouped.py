@@ -14,7 +14,8 @@ def _int64_result(dtype: np.dtype) -> np.dtype:
 
 def _empty_group_value(out):
     """The value a group with no values gets in `out`: NaN for floats, and the
-    dtype's lowest value, `np.iinfo(dtype).min`, for integers, which have no NaN."""
+    dtype's lowest value, `np.iinfo(dtype).min`, for integers, which have no NaN.
+    Bool input reaches here as uint8, whose lowest value, 0, is `False`."""
     raise NotImplementedError  # only callable from numba
 
 
@@ -101,14 +102,15 @@ def group_nanargmin(values: GenericArray, labels: IntArray, out: GenericArray) -
                 out[label] = flat_idx
 
 
-@groupndreduce.wrap()
+@groupndreduce.wrap(keeps_bool=True)
 def group_nanfirst(values: GenericArray, labels: IntArray, out: GenericArray) -> None:
     """The first non-NaN value of each group.
 
     A group with no non-NaN values gets NaN for float input. Integer input keeps
     its dtype, which has no NaN, so such a group gets the dtype's lowest value,
     ``np.iinfo(dtype).min``: ``-32768`` for ``int16``, ``0`` for unsigned types.
-    Boolean input is computed as ``int32``.
+    Boolean input keeps its dtype, as with ``np.min`` and ``np.max``, so such a
+    group gets ``False``.
     """
     out[:] = _empty_group_value(out)
     # Tracked separately, as an integer group's first value can equal the fill.
@@ -122,14 +124,15 @@ def group_nanfirst(values: GenericArray, labels: IntArray, out: GenericArray) ->
             out[label] = values[indices]
 
 
-@groupndreduce.wrap()
+@groupndreduce.wrap(keeps_bool=True)
 def group_nanlast(values: GenericArray, labels: IntArray, out: GenericArray) -> None:
     """The last non-NaN value of each group.
 
     A group with no non-NaN values gets NaN for float input. Integer input keeps
     its dtype, which has no NaN, so such a group gets the dtype's lowest value,
     ``np.iinfo(dtype).min``: ``-32768`` for ``int16``, ``0`` for unsigned types.
-    Boolean input is computed as ``int32``.
+    Boolean input keeps its dtype, as with ``np.min`` and ``np.max``, so such a
+    group gets ``False``.
     """
     out[:] = _empty_group_value(out)
     for indices in np.ndindex(values.shape):
@@ -227,14 +230,15 @@ def group_nanstd(
             )
 
 
-@groupndreduce.wrap()
+@groupndreduce.wrap(keeps_bool=True)
 def group_nanmin(values: GenericArray, labels: IntArray, out: GenericArray) -> None:
     """The minimum non-NaN value of each group.
 
     A group with no non-NaN values gets NaN for float input. Integer input keeps
     its dtype, which has no NaN, so such a group gets the dtype's lowest value,
     ``np.iinfo(dtype).min``: ``-32768`` for ``int16``, ``0`` for unsigned types.
-    Boolean input is computed as ``int32``.
+    Boolean input keeps its dtype, as with ``np.min`` and ``np.max``, so such a
+    group gets ``False``.
     """
     out[:] = _empty_group_value(out)
     have_seen_value = np.zeros(out.shape, dtype=np.bool_)
@@ -249,14 +253,15 @@ def group_nanmin(values: GenericArray, labels: IntArray, out: GenericArray) -> N
             have_seen_value[label] = True
 
 
-@groupndreduce.wrap()
+@groupndreduce.wrap(keeps_bool=True)
 def group_nanmax(values: GenericArray, labels: IntArray, out: GenericArray) -> None:
     """The maximum non-NaN value of each group.
 
     A group with no non-NaN values gets NaN for float input. Integer input keeps
     its dtype, which has no NaN, so such a group gets the dtype's lowest value,
     ``np.iinfo(dtype).min``: ``-32768`` for ``int16``, ``0`` for unsigned types.
-    Boolean input is computed as ``int32``.
+    Boolean input keeps its dtype, as with ``np.min`` and ``np.max``, so such a
+    group gets ``False``.
     """
     out[:] = _empty_group_value(out)
     have_seen_value = np.zeros(out.shape, dtype=np.bool_)
