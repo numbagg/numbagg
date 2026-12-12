@@ -585,9 +585,12 @@ class groupndreduce(NumbaBase):
         supports_ddof: bool = False,
         supports_bool: bool = True,
         supports_ints: bool = True,
+        keeps_bool: bool = False,
         result: Callable[[np.dtype], np.dtype] = lambda dtype: dtype,
     ) -> None:
         self.supports_bool: bool = supports_bool
+        # Whether bool input is reduced as bool, rather than converted to int32.
+        self.keeps_bool: bool = keeps_bool
         self.supports_ints: bool = supports_ints
         self.supports_ddof: bool = supports_ddof
         # The result's dtype, given the values' dtype.
@@ -644,7 +647,8 @@ class groupndreduce(NumbaBase):
                     f"{func_name} does not support boolean input. "
                     "Convert to a numeric type first."
                 )
-            values = values.astype(np.int32)
+            if not self.keeps_bool:
+                values = values.astype(np.int32)
 
         # `int` so that a label at the dtype's maximum doesn't overflow the add. Empty
         # labels observe no group, so they stand in for a largest label of -1 rather
