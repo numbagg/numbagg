@@ -64,6 +64,17 @@ from .. import (
     nansum,
     nanvar,
 )
+from ..decorators import ndmove, ndmoveexp
+
+
+def n_data_arrays(func) -> int:
+    """How many data arrays `func` takes: two for the pairwise functions such as
+    `move_corr`, one otherwise."""
+    if isinstance(func, ndmove | ndmoveexp):
+        n_arrays = sum(getattr(t, "ndim", 0) > 0 for t in func.signature[0][:-1])
+        # `ndmoveexp` also passes `alpha` as an array.
+        return n_arrays - isinstance(func, ndmoveexp)
+    return 1
 
 
 def pandas_ewm_setup(func, a, alpha=0.5):
