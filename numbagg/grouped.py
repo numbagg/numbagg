@@ -1,4 +1,7 @@
 import numpy as np
+from numba.core import types
+from numba.extending import overload
+from numba.np.numpy_support import as_dtype
 
 from .decorators import groupndreduce, sum_result
 from .utils import FloatArray, GenericArray, IntArray
@@ -7,6 +10,20 @@ from .utils import FloatArray, GenericArray, IntArray
 def _int64_result(dtype: np.dtype) -> np.dtype:
     """The result dtype of counts and positions, whatever the values' dtype."""
     return np.dtype(np.int64)
+
+
+def _empty_group_value(out):
+    """The value a group with no values gets in `out`: NaN for floats, and the
+    dtype's lowest value, `np.iinfo(dtype).min`, for integers, which have no NaN."""
+    raise NotImplementedError  # only callable from numba
+
+
+@overload(_empty_group_value)
+def _empty_group_value_impl(out):
+    if isinstance(out.dtype, types.Integer):
+        lowest = np.iinfo(as_dtype(out.dtype)).min
+        return lambda out: lowest
+    return lambda out: np.nan
 
 
 @groupndreduce.wrap(supports_ints=False)
@@ -86,10 +103,15 @@ def group_nanargmin(values: GenericArray, labels: IntArray, out: GenericArray) -
 
 @groupndreduce.wrap()
 def group_nanfirst(values: GenericArray, labels: IntArray, out: GenericArray) -> None:
-    # Slightly inefficient for floats, for which we could avoid allocating the
-    # `have_seen_values` array, and instead use an array with NaNs from the start. We
-    # could write separate routines, though I don't think we can use `@overload` with
-    # out own gufuncs.
+    """The first non-NaN value of each group.
+
+    A group with no non-NaN values gets NaN for float input. Integer input keeps
+    its dtype, which has no NaN, so such a group gets the dtype's lowest value,
+    ``np.iinfo(dtype).min``: ``-32768`` for ``int16``, ``0`` for unsigned types.
+    Boolean input is computed as ``int32``.
+    """
+    out[:] = _empty_group_value(out)
+    # Tracked separately, as an integer group's first value can equal the fill.
     have_seen_value = np.zeros(out.shape, dtype=np.bool_)
     for indices in np.ndindex(values.shape):
         label = labels[indices]
@@ -98,13 +120,18 @@ def group_nanfirst(values: GenericArray, labels: IntArray, out: GenericArray) ->
         if not have_seen_value[label] and not np.isnan(values[indices]):
             have_seen_value[label] = True
             out[label] = values[indices]
-    if out.dtype.kind == "f":
-        out[~have_seen_value] = np.nan
 
 
 @groupndreduce.wrap()
 def group_nanlast(values: GenericArray, labels: IntArray, out: GenericArray) -> None:
-    out[:] = np.nan
+    """The last non-NaN value of each group.
+
+    A group with no non-NaN values gets NaN for float input. Integer input keeps
+    its dtype, which has no NaN, so such a group gets the dtype's lowest value,
+    ``np.iinfo(dtype).min``: ``-32768`` for ``int16``, ``0`` for unsigned types.
+    Boolean input is computed as ``int32``.
+    """
+    out[:] = _empty_group_value(out)
     for indices in np.ndindex(values.shape):
         label = labels[indices]
         if label < 0:
@@ -202,7 +229,14 @@ def group_nanstd(
 
 @groupndreduce.wrap()
 def group_nanmin(values: GenericArray, labels: IntArray, out: GenericArray) -> None:
-    out[:] = np.nan
+    """The minimum non-NaN value of each group.
+
+    A group with no non-NaN values gets NaN for float input. Integer input keeps
+    its dtype, which has no NaN, so such a group gets the dtype's lowest value,
+    ``np.iinfo(dtype).min``: ``-32768`` for ``int16``, ``0`` for unsigned types.
+    Boolean input is computed as ``int32``.
+    """
+    out[:] = _empty_group_value(out)
     have_seen_value = np.zeros(out.shape, dtype=np.bool_)
 
     for indices in np.ndindex(values.shape):
@@ -217,7 +251,14 @@ def group_nanmin(values: GenericArray, labels: IntArray, out: GenericArray) -> N
 
 @groupndreduce.wrap()
 def group_nanmax(values: GenericArray, labels: IntArray, out: GenericArray) -> None:
-    out[:] = np.nan
+    """The maximum non-NaN value of each group.
+
+    A group with no non-NaN values gets NaN for float input. Integer input keeps
+    its dtype, which has no NaN, so such a group gets the dtype's lowest value,
+    ``np.iinfo(dtype).min``: ``-32768`` for ``int16``, ``0`` for unsigned types.
+    Boolean input is computed as ``int32``.
+    """
+    out[:] = _empty_group_value(out)
     have_seen_value = np.zeros(out.shape, dtype=np.bool_)
 
     for indices in np.ndindex(values.shape):
