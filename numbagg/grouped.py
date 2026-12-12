@@ -14,15 +14,13 @@ def _int64_result(dtype: np.dtype) -> np.dtype:
 
 def _empty_group_value(out):
     """The value a group with no values gets in `out`: NaN for floats, and the
-    dtype's lowest value for integers and bools, which have no NaN:
-    `np.iinfo(dtype).min` for integers, and `False` for bools."""
+    dtype's lowest value, `np.iinfo(dtype).min`, for integers, which have no NaN.
+    Bool input reaches here as uint8, whose lowest value, 0, is `False`."""
     raise NotImplementedError  # only callable from numba
 
 
 @overload(_empty_group_value)
 def _empty_group_value_impl(out):
-    if isinstance(out.dtype, types.Boolean):
-        return lambda out: False
     if isinstance(out.dtype, types.Integer):
         lowest = np.iinfo(as_dtype(out.dtype)).min
         return lambda out: lowest

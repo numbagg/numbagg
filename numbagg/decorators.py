@@ -589,7 +589,9 @@ class groupndreduce(NumbaBase):
         result: Callable[[np.dtype], np.dtype] = lambda dtype: dtype,
     ) -> None:
         self.supports_bool: bool = supports_bool
-        # Whether bool input is reduced as bool, rather than converted to int32.
+        # Whether bool input gives a bool result, rather than being converted to
+        # int32. The reduction runs on a zero-copy uint8 view, which numba reduces
+        # faster than bool; uint8's lowest value, 0, is `False`.
         self.keeps_bool: bool = keeps_bool
         self.supports_ints: bool = supports_ints
         self.supports_ddof: bool = supports_ddof
@@ -640,6 +642,7 @@ class groupndreduce(NumbaBase):
                 "labels must be an integer array; it's expected to have already been factorized with a function such as `pd.factorize`"
             )
 
+        bool_result = False
         if values.dtype == np.bool_:
             if not self.supports_bool:
                 func_name = getattr(self.func, "__name__", "<unknown>")
@@ -647,7 +650,10 @@ class groupndreduce(NumbaBase):
                     f"{func_name} does not support boolean input. "
                     "Convert to a numeric type first."
                 )
-            if not self.keeps_bool:
+            if self.keeps_bool:
+                values = values.view(np.uint8)
+                bool_result = True
+            else:
                 values = values.astype(np.int32)
 
         # `int` so that a label at the dtype's maximum doesn't overflow the add. Empty
@@ -717,7 +723,7 @@ class groupndreduce(NumbaBase):
         args += (result,)
 
         gufunc(*args)
-        return result
+        return result.view(np.bool_) if bool_result else result
 
 
 class NumbaBaseLayout(NumbaBase):

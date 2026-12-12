@@ -4,6 +4,10 @@ import pytest
 from .. import (
     bfill,
     ffill,
+    group_nanfirst,
+    group_nanlast,
+    group_nanmax,
+    group_nanmin,
     move_corrmatrix,
     move_covmatrix,
     move_exp_nancorrmatrix,
@@ -126,6 +130,24 @@ def test_benchmark_matrix(benchmark, func, func_callable, shape):
     """
     benchmark.group = f"{func}|{shape}"
     benchmark(func_callable)
+
+
+@pytest.mark.parametrize(
+    "func", [group_nanmin, group_nanmax, group_nanfirst, group_nanlast]
+)
+@pytest.mark.parametrize(
+    "shape", [(1_000,), pytest.param((100, 100_000), marks=pytest.mark.slow)]
+)
+@pytest.mark.benchmark(warmup=True, warmup_iterations=1)
+def test_benchmark_group_bool(benchmark, func, shape):
+    """
+    Benchmark the grouped functions that keep bool input as bool, since they take a
+    different path from the float input `test_benchmark_main` uses.
+    """
+    values = np.random.RandomState(0).rand(*shape) > 0.5
+    labels = np.random.RandomState(1).randint(0, 100, size=shape[-1])
+    benchmark.group = f"{func}|bool|{shape}"
+    benchmark(func, values, labels, num_labels=100, axis=-1)
 
 
 # Because this clears the cache, it really slows down running the tests. So we only run
