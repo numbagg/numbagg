@@ -51,7 +51,7 @@ uv run python numbagg/test/run_benchmarks.py
 ```
 
 ### Performance changes
-CI's `benchmark-compare` job times only the inputs `test_benchmark.py` builds: float64, plus bool for the grouped extrema. A change to the dtype or code path a kernel runs on for any other input passes CI unmeasured. When authoring or reviewing such a change, time the affected functions on that input at the base and at the head, put the numbers in the PR, and add a benchmark case for the input.
+Speed is judged alongside correctness. An author times any change that can affect speed, on the affected functions at the base and at the head, and puts the numbers in the PR. A review checks those timings and treats an unexplained slowdown as a reason to hold the change, the same as a correctness bug. CI's `benchmark-compare` job times only the inputs `test_benchmark.py` builds: float64, plus bool for the grouped extrema. A change to the dtype or code path a kernel runs on for any other input passes CI unmeasured, so time that input by hand. Add a benchmark case only when the input matters enough to guard permanently.
 
 ### Test Configuration
 - Tests are configured in `conftest.py` files (root and test directory)
