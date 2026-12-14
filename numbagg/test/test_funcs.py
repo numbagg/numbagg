@@ -151,14 +151,20 @@ def functions():
     # yield anynan, bn.anynan, np.inf
     # yield allnan, bn.allnan, np.inf
     yield nancount, slow_count, np.inf
+    # `nanquantile` has only a float64 loop, as its stub declares, so numpy's result
+    # on float64 input is the one to match, including for float32 input. numpy drops
+    # the quantile axis for a list of quantiles on empty input, so the reference
+    # stacks one call per quantile.
     yield (
-        lambda x: nanquantile(x, [0.25, 0.75]),
-        lambda x: np.nanquantile(x, [0.25, 0.75]),
+        lambda x, axis: nanquantile(x, [0.25, 0.75], axis=axis),
+        lambda x, axis: np.stack(
+            [np.nanquantile(x.astype(np.float64), q, axis=axis) for q in [0.25, 0.75]]
+        ),
         5,
     )
     yield (
-        lambda x: nanquantile(x, 0.5),
-        lambda x: np.nanquantile(x, 0.5),
+        lambda x, axis: nanquantile(x, 0.5, axis=axis),
+        lambda x, axis: np.nanquantile(x.astype(np.float64), 0.5, axis=axis),
         5,
     )
 
@@ -171,6 +177,10 @@ def functions():
 def test_numerical_results_identical(numbagg_func, comp_func, decimal):
     msg = "\nfunc %s | input %s (%s) | shape %s | axis %s\n"
     msg += "\nInput array:\n%s\n"
+    # Raising the same error on both sides passes without a comparison, so a pair
+    # whose call is broken — e.g. a wrapper that doesn't accept `axis` — would pass
+    # every case untested. Count the cases that compared results.
+    compared = 0
     for i, arr in enumerate(arrays(numbagg_func.__name__)):
         for axis in list(range(-arr.ndim, arr.ndim)) + [None]:
             with np.errstate(invalid="ignore"):
@@ -209,6 +219,7 @@ def test_numerical_results_identical(numbagg_func, comp_func, decimal):
             else:
                 assert actualraised == desiredraised
 
+                compared += 1
                 actual = np.asarray(actual)
                 desired = np.asarray(desired)
 
@@ -234,6 +245,8 @@ def test_numerical_results_identical(numbagg_func, comp_func, decimal):
                 da = actual.dtype
                 dd = desired.dtype
                 assert_equal(da, dd, err_msg % (da, dd))
+
+    assert compared > 0, "no case compared results; check the pair accepts `axis`"
 
 
 @pytest.mark.parametrize("axis", [None, -1, 1, (1, 2), (0,), (-1, -2), [1, 2], [0]])
