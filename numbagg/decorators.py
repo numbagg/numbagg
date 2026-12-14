@@ -844,11 +844,21 @@ class ndmovematrix(NumbaBaseLayout):
 class ndquantile(NumbaBaseLayout):
     def __call__(
         self,
-        a: NDArray[np.float64],
+        a: np.ndarray,
         quantiles: float | Iterable[float],
         axis: AxisLike | None = None,
         **kwargs,
-    ) -> NDArray[np.float64]:
+    ) -> np.ndarray:
+        # numpy gives a Python-scalar quantile the dtype of float input, so the median
+        # of a float32 array is float32, while a list or an array of quantiles keeps
+        # its own dtype and promotes float32 input to float64. This follows that
+        # for float32 and float16 input, returning float32 for both as the other
+        # float-valued functions do, but keeps the quantile itself in float64.
+        float32_result = (
+            isinstance(quantiles, (int, float))
+            and a.dtype.kind == "f"
+            and a.dtype.itemsize <= 4
+        )
         # Gufunc doesn't support a 0-len dimension for quantiles, so we need to make and
         # then remove a dummy axis. A 0-d array counts as a scalar, as in numpy.
         quantiles = np.asarray(quantiles)
@@ -874,7 +884,11 @@ class ndquantile(NumbaBaseLayout):
         # - 3rd array is the result array, and returns a final axis for quantiles.
         axes: list[int] = [-1, -1, -1]
 
-        gufunc = self._compiled((a, quantiles), kwargs)
+        # The loops' quantiles are float64 in both, so numpy can't choose between
+        # them by operand dtype; compile just the one this call needs.
+        quantiles = quantiles.astype(np.float64, copy=False)
+        loop = self.signature[1] if float32_result else self.signature[0]
+        gufunc = self.gufunc((loop,), target=self.target)
         # TODO: `nanquantile` raises a warning here for the default test
         # fixture; I can't figure out where it's coming from, and can't reproduce it
         # locally. So I'm ignoring so that we can still raise errors on other

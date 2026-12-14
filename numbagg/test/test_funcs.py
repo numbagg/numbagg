@@ -257,11 +257,6 @@ def test_numerical_results_identical(numbagg_func, comp_func, decimal):
                 # This would be very low priority to fix; skipping for the moment.
                 if numbagg_func.__name__ == "nancount" and sys.platform == "win32":
                     continue
-                # numbagg returns float64 for a scalar quantile of float32 input, where
-                # numpy keeps float32 (#959); `test_nanquantile_scalar_keeps_float32`
-                # tracks that gap.
-                if numbagg_func is nanquantile_scalar:
-                    continue
                 err_msg += "\n dtype mismatch %s %s"
                 da = actual.dtype
                 dd = desired.dtype
@@ -270,11 +265,6 @@ def test_numerical_results_identical(numbagg_func, comp_func, decimal):
     assert compared > 0, "no case compared results; check the pair accepts `axis`"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="nanquantile has only a float64 loop, so a scalar quantile of float32 "
-    "input returns float64 where numpy keeps float32 (#959)",
-)
 @pytest.mark.parametrize(
     "func",
     [lambda x: nanquantile(x, 0.5), nanmedian],
@@ -283,6 +273,32 @@ def test_numerical_results_identical(numbagg_func, comp_func, decimal):
 def test_nanquantile_scalar_keeps_float32(func):
     x = np.arange(10, dtype=np.float32)
     assert func(x).dtype == np.float32
+
+
+@pytest.mark.parametrize(
+    "quantiles, dtype",
+    [
+        # As in numpy, only a Python scalar takes the input's float dtype.
+        (0.5, np.float32),
+        (1, np.float32),
+        (np.float64(0.5), np.float32),
+        (np.array(0.5), np.float64),
+        ([0.25, 0.75], np.float64),
+    ],
+)
+@pytest.mark.parametrize("input_dtype", [np.float32, np.float16])
+def test_nanquantile_result_dtype(quantiles, dtype, input_dtype):
+    x = np.arange(10, dtype=input_dtype)
+    result = nanquantile(x, quantiles)
+    assert result.dtype == dtype
+    assert_allclose(result, np.nanquantile(x.astype(np.float64), quantiles))
+
+
+def test_nanquantile_float32_keeps_quantile_precision():
+    # The quantile stays float64 in the float32 loop: as float32, 0.3 would be
+    # 0.30000001, putting the rank just past 3 and returning a sliver above 0.
+    x = (np.arange(11) % 3).astype(np.float32)
+    assert nanquantile(x, 0.3) == 0.0
 
 
 @pytest.mark.parametrize("axis", [None, -1, 1, (1, 2), (0,), (-1, -2), [1, 2], [0]])
