@@ -151,22 +151,38 @@ def functions():
     # yield anynan, bn.anynan, np.inf
     # yield allnan, bn.allnan, np.inf
     yield nancount, slow_count, np.inf
-    # `nanquantile` has only a float64 loop, as its stub declares, so numpy's result
-    # on float64 input is the one to match, including for float32 input. numpy drops
-    # the quantile axis for a list of quantiles on empty input, so the reference
-    # stacks one call per quantile.
-    yield (
-        lambda x, axis: nanquantile(x, [0.25, 0.75], axis=axis),
-        lambda x, axis: np.stack(
-            [np.nanquantile(x.astype(np.float64), q, axis=axis) for q in [0.25, 0.75]]
-        ),
-        5,
-    )
-    yield (
-        lambda x, axis: nanquantile(x, 0.5, axis=axis),
-        lambda x, axis: np.nanquantile(x.astype(np.float64), 0.5, axis=axis),
-        5,
-    )
+    yield nanquantile_list, np_nanquantile_list, 5
+    yield nanquantile_scalar, np_nanquantile_scalar, 5
+
+
+QUANTILES = [0.25, 0.75]
+
+
+def nanquantile_list(x, axis):
+    return nanquantile(x, QUANTILES, axis=axis)
+
+
+def np_nanquantile_list(x, axis):
+    if x.size == 0:
+        # numpy's `nanquantile` short-circuits empty input to `np.nanmean(a, axis)`,
+        # which drops the quantile axis. numbagg keeps it, returning all-NaN float64
+        # with the quantiles first.
+        reduced = np.nanmean(x, axis=axis)
+        return np.full((len(QUANTILES), *np.shape(reduced)), np.nan)
+    result = np.nanquantile(x, QUANTILES, axis=axis)
+    # numpy reduces along an axis with `np.apply_along_axis`, which takes the output
+    # dtype from the first 1-D slice. An all-NaN slice returns NaN in the input dtype,
+    # so float32 input whose first slice is all-NaN comes back float32; any other
+    # float32 input gives float64, as numbagg does.
+    return result.astype(np.float64) if result.dtype == np.float32 else result
+
+
+def nanquantile_scalar(x, axis):
+    return nanquantile(x, 0.5, axis=axis)
+
+
+def np_nanquantile_scalar(x, axis):
+    return np.nanquantile(x, 0.5, axis=axis)
 
 
 @pytest.mark.filterwarnings("ignore:Degrees of freedom <= 0 for slice")
@@ -241,12 +257,32 @@ def test_numerical_results_identical(numbagg_func, comp_func, decimal):
                 # This would be very low priority to fix; skipping for the moment.
                 if numbagg_func.__name__ == "nancount" and sys.platform == "win32":
                     continue
+                # numbagg returns float64 for a scalar quantile of float32 input, where
+                # numpy keeps float32 (#959); `test_nanquantile_scalar_keeps_float32`
+                # tracks that gap.
+                if numbagg_func is nanquantile_scalar:
+                    continue
                 err_msg += "\n dtype mismatch %s %s"
                 da = actual.dtype
                 dd = desired.dtype
                 assert_equal(da, dd, err_msg % (da, dd))
 
     assert compared > 0, "no case compared results; check the pair accepts `axis`"
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="nanquantile has only a float64 loop, so a scalar quantile of float32 "
+    "input returns float64 where numpy keeps float32 (#959)",
+)
+@pytest.mark.parametrize(
+    "func",
+    [lambda x: nanquantile(x, 0.5), nanmedian],
+    ids=["nanquantile", "nanmedian"],
+)
+def test_nanquantile_scalar_keeps_float32(func):
+    x = np.arange(10, dtype=np.float32)
+    assert func(x).dtype == np.float32
 
 
 @pytest.mark.parametrize("axis", [None, -1, 1, (1, 2), (0,), (-1, -2), [1, 2], [0]])
