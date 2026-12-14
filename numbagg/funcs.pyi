@@ -119,13 +119,13 @@ def nanmin(arr: Any, *args, axis: AxisLike | None = None) -> Any: ...
 # itself. Only "some ndarray" holds for every call form they accept, which is what the
 # matrix declarations below say too.
 def nanquantile(
-    a: NDArray[np.float64],
+    a: FloatArray | IntegerArray,
     quantiles: float | Iterable[float],
     axis: AxisLike | None = None,
     **kwargs,
 ) -> np.ndarray: ...
 def nanmedian(
-    a: NDArray[np.float64], *, axis: AxisLike | None = None, **kwargs
+    a: FloatArray | IntegerArray, *, axis: AxisLike | None = None, **kwargs
 ) -> np.ndarray: ...
 def bfill(
     arr: _T,

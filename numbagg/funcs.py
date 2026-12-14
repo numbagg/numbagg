@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import numpy as np
-from numba import bool_, float64, int64, njit
+from numba import bool_, float32, float64, int64, njit
 from numpy.typing import NDArray
 
 from numbagg.decorators import (
@@ -231,9 +231,19 @@ def nanmin(a):
         return amin
 
 
-@ndquantile.wrap(([(float64[:], float64[:], float64[:])], "(n),(m)->(m)"))
+# `ndquantile` picks the loop: float32 for a Python-scalar quantile of float32 or
+# float16 input, and float64 otherwise. The quantiles stay float64 in both.
+@ndquantile.wrap(
+    (
+        [
+            (float64[:], float64[:], float64[:]),
+            (float32[:], float64[:], float32[:]),
+        ],
+        "(n),(m)->(m)",
+    )
+)
 def nanquantile(
-    arr: NDArray[np.float64], quantile: NDArray[np.float64], out: NDArray[np.float64]
+    arr: FloatArrayT, quantile: NDArray[np.float64], out: FloatArrayT
 ) -> None:
     nans = np.isnan(arr)
     valid_obs = arr.size - np.sum(nans)
@@ -334,9 +344,7 @@ def ffill(a: NumericArrayT, limit: int, out: NumericArrayT) -> None:
 count = nancount
 
 
-def nanmedian(
-    a: NDArray[np.float64], *, axis: AxisLike | None = None, **kwargs
-) -> np.ndarray:
+def nanmedian(a: np.ndarray, *, axis: AxisLike | None = None, **kwargs) -> np.ndarray:
     return nanquantile(a, quantiles=0.5, axis=axis, **kwargs)
 
 
