@@ -375,6 +375,22 @@ def test_nanquantile_0d_array_quantile(axis):
     assert_array_equal(result, nanquantile(arr, 0.5, axis=axis))
 
 
+@pytest.mark.parametrize("quantiles", [[0.5], [0.25, 0.75]])
+def test_nanquantile_iterator(quantiles):
+    """A one-shot iterable keeps the leading quantile axis, even for one value."""
+    arr = np.array([[1, np.nan, 3], [4, 5, 6]], dtype=np.float32)
+    result = nanquantile(arr, (q for q in quantiles), axis=1)
+    expected = np.nanquantile(arr, quantiles, axis=1)
+    assert result.shape == expected.shape
+    assert result.dtype == expected.dtype
+    assert_allclose(result, expected)
+
+
+def test_nanquantile_invalid_iterator():
+    with pytest.raises(ValueError, match="quantiles must be in the range"):
+        nanquantile(np.arange(4.0), iter([0.5, np.nan]))
+
+
 def test_nanquantile_no_valid_obs():
     array = np.full((10, 10), np.nan)
     result = nanquantile(array, 0.5)

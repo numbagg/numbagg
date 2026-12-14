@@ -862,6 +862,11 @@ class ndquantile(NumbaBaseLayout):
         # Gufunc doesn't support a 0-len dimension for quantiles, so we need to make and
         # then remove a dummy axis. A 0-d array counts as a scalar, as in numpy.
         quantiles = np.asarray(quantiles)
+        # NumPy wraps an iterator in a scalar object array instead of consuming it.
+        if quantiles.ndim == 0 and quantiles.dtype.kind == "O":
+            item = quantiles.item()
+            if isinstance(item, Iterable):
+                quantiles = np.fromiter(item, dtype=np.float64)
         squeeze = quantiles.ndim == 0
         quantiles = np.atleast_1d(quantiles)
 
