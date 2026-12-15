@@ -13,6 +13,9 @@ The library provides aggregation functions (like `nansum`, `nanmean`), moving wi
 
 Public functions in `funcs.py`, `moving.py`, `moving_exp.py`, and `moving_matrix.py` are mirrored in `.pyi` stubs, which the `stubtest` pre-commit hook checks. Add or rename one and update its stub; a decorated gufunc also needs an entry in `stubtest_allowlist.txt`. `grouped.py` has no stub, and `numbagg/test/test_stub_coverage.py` holds every other name `numbagg/__init__.py` re-exports to having one. A second check there requires every function declared in a `.pyi` to carry a return annotation. The `funcs.pyi` aggregations follow numpy's `sum` stub: overloads where `axis=None` returns the input's scalar type, an explicit `axis` returns `scalar | NDArray`, and anything else `Any`, with per-dtype widening left unmodelled.
 
+### NumPy parity
+Where a function has a NumPy counterpart (`nansum`, `nanquantile`, `nanmedian`, ...), NumPy's behavior is the specification: its values, result dtype and shape, and which inputs it accepts and which it rejects with what error. numbagg's own signature, stub annotation, or current output doesn't license behavior NumPy lacks, so a change that makes numbagg accept an input NumPy rejects is a divergence, not a fix. When numbagg and NumPy differ, find which side the difference comes from before adjusting anything. A comparison test calls NumPy on the same input and checks its result as-is; it never casts or reshapes the NumPy reference toward numbagg's output. A known numbagg gap gets a strict `xfail` test linked to an issue that tracks it. A NumPy quirk numbagg deliberately doesn't copy gets a special case in the test, with a comment citing the NumPy code path that causes it.
+
 ## Running Commands
 
 Prefix commands with `uv run` to ensure that the correct virtual environment is used. For example:
