@@ -1,6 +1,6 @@
 ---
 name: running-tend
-description: numbagg-specific guidance for tend CI workflows. Adds a standing exception for filing issues in other repos, which CI workflow to watch, the command timeout the long benchmark job needs when polling CI, nightly-survey expectations, and dependency management on top of the bundled tend-ci-runner skills. Use when operating in CI.
+description: numbagg-specific guidance for tend CI workflows. Adds a standing exception for filing issues in other repos, which CI workflow to watch, the command timeout the long benchmark job needs when polling CI, nightly-survey expectations, and dependency management including the weekly `uv lock --upgrade` refresh on top of the bundled tend-ci-runner skills. Use when operating in CI.
 ---
 
 # Running Tend — numbagg
@@ -41,5 +41,16 @@ it.
 
 ## Dependency management
 
-Dependencies are managed in `pyproject.toml` with `uv`. The tend-weekly
-workflow handles dependency updates.
+Dependencies are managed in `pyproject.toml` with `uv`. Dependabot pins
+one version for every Python that `requires-python` covers, so once a
+package drops a Python version this repo still supports, Dependabot can
+no longer update it and the newer-Python side of `uv.lock` stops moving.
+
+The weekly run refreshes the lock itself: on a branch from the default
+branch, run `uv lock --upgrade`. If `uv.lock` is unchanged, there is
+nothing to do. If it changed, open a PR with it, or update the open
+lock-refresh PR rather than opening a second. Before opening, run
+`uv run pre-commit run --all-files` and `pytest -W error` on the oldest
+and newest supported Pythons (`uv run --python 3.X pytest -W error`), and
+fix in the same PR whatever the new versions break. The PR body lists the
+notable version moves per Python fork.
