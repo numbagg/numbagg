@@ -1,6 +1,7 @@
 import logging
 import sys
 from functools import partial
+from unittest.mock import patch
 
 import numpy as np
 import pytest
@@ -30,7 +31,7 @@ from numbagg import (
     nanvar,
 )
 from numbagg.moving_exp import move_exp_nanmean
-from numbagg.test.conftest import COMPARISONS
+from numbagg.test.conftest import COMPARISONS, _df_of_array
 from numbagg.test.util import arrays
 
 logger = logging.getLogger(__name__)
@@ -62,6 +63,17 @@ def test_fill_axis_not_exactly_one(func, axis):
 
     with pytest.raises(ValueError, match="exactly one axis can be passed"):
         func(array, axis=axis)
+
+
+@pytest.mark.parametrize("func", [*AGGREGATION_FUNCS, ffill, bfill])
+def test_pandas_frame_built_outside_benchmark(func, array):
+    # Only the operation, not constructing its input frame, belongs in each round.
+    with patch("numbagg.test.conftest._df_of_array", wraps=_df_of_array) as make_frame:
+        run = COMPARISONS[func]["pandas"](array)
+        make_frame.assert_called_once_with(array)
+        run()
+        run()
+        make_frame.assert_called_once()
 
 
 @pytest.mark.parametrize(
