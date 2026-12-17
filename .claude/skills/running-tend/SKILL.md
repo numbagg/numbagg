@@ -1,6 +1,6 @@
 ---
 name: running-tend
-description: numbagg-specific guidance for tend CI workflows. Adds a standing exception for filing issues in other repos, which CI workflow to watch, the command timeout the long benchmark job needs when polling CI, nightly-survey expectations, and dependency management including the weekly `uv lock --upgrade` refresh on top of the bundled tend-ci-runner skills. Use when operating in CI.
+description: numbagg-specific guidance for tend CI workflows. Adds a standing exception for filing issues in other repos, which CI workflow to watch, the command timeout the long benchmark job needs when polling CI, and dependency management including the weekly `uv lock --upgrade` refresh on top of the bundled tend-ci-runner skills. Use when operating in CI.
 ---
 
 # Running Tend — numbagg
@@ -29,15 +29,6 @@ takes that long; that is expected. Run the bundled
 timeout above 20 min. The poll has no time limit of its own, so a shorter
 command timeout ends it before the benchmark settles and leaves the verdict
 unverified.
-
-## Nightly rolling survey
-
-`nightly_survey_files.py` outputs no files on several of its 28
-buckets — this repo tracks only a few dozen files, so some daily
-buckets have no files assigned. Empty output is expected; treat it
-as "no survey today" and
-move on to the next step rather than re-running the script or debugging
-it.
 
 ## Dependency management
 
