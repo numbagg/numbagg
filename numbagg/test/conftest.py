@@ -77,6 +77,10 @@ def n_data_arrays(func) -> int:
     return 1
 
 
+def pandas_setup(func, a):
+    return partial(func, _df_of_array(a))
+
+
 def pandas_ewm_setup(func, a, alpha=0.5):
     df = _df_of_array(a).ewm(alpha=alpha)
     return lambda: func(df)
@@ -242,65 +246,65 @@ def _df_of_array(a):
 COMPARISONS: dict[Callable, dict[str, Callable]] = {
     nansum: dict(
         numbagg=lambda a, axis=-1: partial(nansum, a, axis=axis),
-        pandas=lambda a: lambda: _df_of_array(a).sum().T,
+        pandas=lambda a: pandas_setup(lambda df: df.sum().T, a),
         bottleneck=lambda a, axis=-1: partial(bn.nansum, a, axis=axis),
         numpy=lambda a, axis=-1: partial(np.nansum, a, axis=axis),
     ),
     nanargmax: dict(
         numbagg=lambda a, axis=-1: partial(nanargmax, a, axis=axis),
-        pandas=lambda a: lambda: _df_of_array(a).idxmax().T,
+        pandas=lambda a: pandas_setup(lambda df: df.idxmax().T, a),
         bottleneck=lambda a, axis=-1: partial(bn.nanargmax, a, axis=axis),
     ),
     nanargmin: dict(
         numbagg=lambda a, axis=-1: partial(nanargmin, a, axis=axis),
-        pandas=lambda a: lambda: _df_of_array(a).idxmin().T,
+        pandas=lambda a: pandas_setup(lambda df: df.idxmin().T, a),
         bottleneck=lambda a, axis=-1: partial(bn.nanargmin, a, axis=axis),
     ),
     nancount: dict(
         numbagg=lambda a, axis=-1: partial(nancount, a, axis=axis),
-        pandas=lambda a: lambda: _df_of_array(a).count().T,
+        pandas=lambda a: pandas_setup(lambda df: df.count().T, a),
         numpy=lambda a, axis=-1: (
             lambda: a.shape[axis] - np.count_nonzero(np.isnan(a), axis=axis)
         ),
     ),
     nanmax: dict(
         numbagg=lambda a, axis=-1: partial(nanmax, a, axis=axis),
-        pandas=lambda a: lambda: _df_of_array(a).max().T,
+        pandas=lambda a: pandas_setup(lambda df: df.max().T, a),
         bottleneck=lambda a, axis=-1: partial(bn.nanmax, a, axis=axis),
         numpy=lambda a, axis=-1: partial(np.nanmax, a, axis=axis),
     ),
     nanmean: dict(
         numbagg=lambda a, axis=-1: partial(nanmean, a, axis=axis),
-        pandas=lambda a: lambda: _df_of_array(a).mean().T,
+        pandas=lambda a: pandas_setup(lambda df: df.mean().T, a),
         bottleneck=lambda a, axis=-1: partial(bn.nanmean, a, axis=axis),
         numpy=lambda a, axis=-1: partial(np.nanmean, a, axis=axis),
     ),
     nanmin: dict(
         numbagg=lambda a, axis=-1: partial(nanmin, a, axis=axis),
-        pandas=lambda a: lambda: _df_of_array(a).min().T,
+        pandas=lambda a: pandas_setup(lambda df: df.min().T, a),
         bottleneck=lambda a, axis=-1: partial(bn.nanmin, a, axis=axis),
         numpy=lambda a, axis=-1: partial(np.nanmin, a, axis=axis),
     ),
     nanstd: dict(
         numbagg=lambda a, axis=-1: partial(nanstd, a, axis=axis),
-        pandas=lambda a: lambda: _df_of_array(a).std().T,
+        pandas=lambda a: pandas_setup(lambda df: df.std().T, a),
         bottleneck=lambda a, axis=-1: partial(bn.nanstd, a, axis=axis, ddof=1),
         numpy=lambda a, axis=-1: partial(np.nanstd, a, ddof=1, axis=axis),
     ),
     nanvar: dict(
         numbagg=lambda a, axis=-1: partial(nanvar, a, axis=axis),
-        pandas=lambda a: lambda: _df_of_array(a).var().T,
+        pandas=lambda a: pandas_setup(lambda df: df.var().T, a),
         bottleneck=lambda a, axis=-1: partial(bn.nanvar, a, axis=axis, ddof=1),
         numpy=lambda a, axis=-1: partial(np.nanvar, a, ddof=1, axis=axis),
     ),
     anynan: dict(
         numbagg=lambda a, axis=-1: partial(anynan, a, axis=axis),
-        pandas=lambda a: lambda: _df_of_array(a).isna().any(),
+        pandas=lambda a: pandas_setup(lambda df: df.isna().any(), a),
         bottleneck=lambda a, axis=-1: partial(bn.anynan, a, axis=axis),
     ),
     allnan: dict(
         numbagg=lambda a, axis=-1: partial(allnan, a, axis=axis),
-        pandas=lambda a: lambda: _df_of_array(a).isna().all(),
+        pandas=lambda a: pandas_setup(lambda df: df.isna().all(), a),
         bottleneck=lambda a, axis=-1: partial(bn.allnan, a, axis=axis),
     ),
     move_exp_nanvar: dict(
@@ -410,25 +414,25 @@ COMPARISONS: dict[Callable, dict[str, Callable]] = {
         ),
     ),
     ffill: dict(
-        pandas=lambda a, **kwargs: lambda: _df_of_array(a).ffill(**kwargs).T,
+        pandas=lambda a, **kwargs: pandas_setup(lambda df: df.ffill(**kwargs).T, a),
         numbagg=lambda a, **kwargs: partial(ffill, a, **kwargs),
         bottleneck=lambda a, limit=None: partial(bn.push, a, limit),
     ),
     bfill: dict(
-        pandas=lambda a, **kwargs: lambda: _df_of_array(a).bfill(**kwargs).T,
+        pandas=lambda a, **kwargs: pandas_setup(lambda df: df.bfill(**kwargs).T, a),
         numbagg=lambda a, **kwargs: partial(bfill, a, **kwargs),
         bottleneck=lambda a, limit=None: (
             lambda: bn.push(a[..., ::-1], limit)[..., ::-1]
         ),
     ),
     nanmedian: dict(
-        pandas=lambda a,: lambda: _df_of_array(a).median(),
+        pandas=lambda a: pandas_setup(lambda df: df.median(), a),
         numbagg=lambda a, axis=-1: partial(nanmedian, a, axis=axis),
         numpy=lambda a, axis=-1: partial(np.nanmedian, a, axis=axis),
     ),
     nanquantile: dict(
-        pandas=lambda a, quantiles=[0.25, 0.75]: (
-            lambda: _df_of_array(a).quantile(quantiles)
+        pandas=lambda a, quantiles=[0.25, 0.75]: pandas_setup(
+            lambda df: df.quantile(quantiles), a
         ),
         numbagg=lambda a, quantiles=[0.25, 0.75], axis=-1: partial(
             nanquantile, a, quantiles, axis=axis
