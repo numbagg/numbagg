@@ -1,3 +1,4 @@
+import numba
 import numpy as np
 
 from .decorators import groupndreduce, sum_result
@@ -137,44 +138,71 @@ def group_nansum_of_squares(
             out[label] += values[indices] ** 2
 
 
+# Redo a group about its mean when its shifted sum of squares exceeds the centered
+# value by more than this factor, i.e. when the subtraction cancelled ~10 bits.
+_REDO_ABOVE = 1024.0
+
+
+@numba.njit
+def _sums_of_squared_deviations(values, labels, sums_of_squares, counts):
+    """Each group's sum of squared deviations from its mean, and its count.
+
+    One pass, shifted by each group's first value: `sum(d^2) - sum(d)^2 / n` with
+    `d = x - first`, accumulated in float64. As the first value is one of the
+    group's values, the subtraction cancels at most a factor of `n`; where it
+    would cancel more than `_REDO_ABOVE`, a second pass about the mean redoes it
+    exactly, so the result matches the two-pass `funcs.nanvar`.
+    """
+    shifts = np.zeros(sums_of_squares.shape, dtype=np.float64)
+    sums = np.zeros(sums_of_squares.shape, dtype=np.float64)
+    sums_of_squares[:] = 0.0
+    counts[:] = 0
+    for indices in np.ndindex(values.shape):
+        label = labels[indices]
+        if label < 0:
+            continue
+        value = values[indices]
+        if not np.isnan(value):
+            if counts[label] == 0:
+                shifts[label] = value
+            counts[label] += 1
+            deviation = value - shifts[label]
+            sums[label] += deviation
+            sums_of_squares[label] += deviation * deviation
+
+    redo = False
+    for label in range(len(sums)):
+        count = max(counts[label], 1)
+        centered = sums_of_squares[label] - sums[label] * sums[label] / count
+        if centered * _REDO_ABOVE < sums_of_squares[label]:
+            redo = True
+        sums_of_squares[label] = centered
+
+    if redo:
+        for label in range(len(sums)):
+            shifts[label] += sums[label] / max(counts[label], 1)
+            sums[label] = 0.0
+            sums_of_squares[label] = 0.0
+        for indices in np.ndindex(values.shape):
+            label = labels[indices]
+            if label < 0:
+                continue
+            value = values[indices]
+            if not np.isnan(value):
+                deviation = value - shifts[label]
+                sums[label] += deviation
+                sums_of_squares[label] += deviation * deviation
+        for label in range(len(sums)):
+            sums_of_squares[label] -= sums[label] * sums[label] / max(counts[label], 1)
+
+
 @groupndreduce.wrap(supports_bool=False, supports_ints=False, supports_ddof=True)
 def group_nanvar(
     values: FloatArray, labels: IntArray, ddof: int, out: FloatArray
 ) -> None:
-    # Two passes — means first, then squared deviations from them — as in
-    # `funcs.nanvar`. The one-pass `sum(x^2) - sum(x)^2 / n` cancels
-    # catastrophically when values share a large offset, even going negative.
-    # Accumulate in float64 regardless of input dtype: a float32 sum over a large
-    # group loses enough precision that the mean's error dominates the variance.
-    means = np.zeros(out.shape, dtype=np.float64)
-    sums_of_squares = np.zeros(out.shape, dtype=np.float64)
-    counts = np.zeros(out.shape, dtype=np.int64)
-
-    for indices in np.ndindex(values.shape):
-        label = labels[indices]
-        if label < 0:
-            continue
-
-        value = values[indices]
-        if not np.isnan(value):
-            counts[label] += 1
-            means[label] += value
-
-    for label in range(len(out)):
-        # An empty group's sum is 0, so dividing by 1 leaves its mean at 0 without
-        # computing 0 / 0, which raises numpy's invalid-value warning.
-        means[label] /= max(counts[label], 1)
-
-    for indices in np.ndindex(values.shape):
-        label = labels[indices]
-        if label < 0:
-            continue
-
-        value = values[indices]
-        if not np.isnan(value):
-            deviation = value - means[label]
-            sums_of_squares[label] += deviation * deviation
-
+    sums_of_squares = np.empty(out.shape, dtype=np.float64)
+    counts = np.empty(out.shape, dtype=np.int64)
+    _sums_of_squared_deviations(values, labels, sums_of_squares, counts)
     for label in range(len(out)):
         denom = counts[label] - ddof
         if denom <= 0:
@@ -187,40 +215,9 @@ def group_nanvar(
 def group_nanstd(
     values: FloatArray, labels: IntArray, ddof: int, out: FloatArray
 ) -> None:
-    # Two passes — means first, then squared deviations from them — as in
-    # `funcs.nanvar`. The one-pass `sum(x^2) - sum(x)^2 / n` cancels
-    # catastrophically when values share a large offset, even going negative.
-    # Accumulate in float64 regardless of input dtype: a float32 sum over a large
-    # group loses enough precision that the mean's error dominates the variance.
-    means = np.zeros(out.shape, dtype=np.float64)
-    sums_of_squares = np.zeros(out.shape, dtype=np.float64)
-    counts = np.zeros(out.shape, dtype=np.int64)
-
-    for indices in np.ndindex(values.shape):
-        label = labels[indices]
-        if label < 0:
-            continue
-
-        value = values[indices]
-        if not np.isnan(value):
-            counts[label] += 1
-            means[label] += value
-
-    for label in range(len(out)):
-        # An empty group's sum is 0, so dividing by 1 leaves its mean at 0 without
-        # computing 0 / 0, which raises numpy's invalid-value warning.
-        means[label] /= max(counts[label], 1)
-
-    for indices in np.ndindex(values.shape):
-        label = labels[indices]
-        if label < 0:
-            continue
-
-        value = values[indices]
-        if not np.isnan(value):
-            deviation = value - means[label]
-            sums_of_squares[label] += deviation * deviation
-
+    sums_of_squares = np.empty(out.shape, dtype=np.float64)
+    counts = np.empty(out.shape, dtype=np.int64)
+    _sums_of_squared_deviations(values, labels, sums_of_squares, counts)
     for label in range(len(out)):
         denom = counts[label] - ddof
         if denom <= 0:

@@ -702,6 +702,24 @@ def test_group_var_std_large_float32_group(func, np_func):
     assert_allclose(result, [expected], rtol=1e-3)
 
 
+@pytest.mark.parametrize(
+    "func, np_func", [(group_nanvar, np.nanvar), (group_nanstd, np.nanstd)]
+)
+@pytest.mark.parametrize("ddof", [0, 1])
+def test_group_var_std_outlier_first(func, np_func, ddof):
+    # The one-pass sums are shifted by each group's first value. An outlier first
+    # leaves the shifted sum of squares far above the centered one, so the pass
+    # about the mean is redone; without the redo, float64 is off by ~5e-10.
+    rng = np.random.default_rng(0)
+    group = 1e9 + rng.standard_normal(100_000)
+    group[0] = 1e9 + 1e4
+    values = np.concatenate([group, [1.0, 2.0, 4.0]])
+    labels = np.array([0] * len(group) + [1, 1, 1])
+    result = func(values, labels, ddof=ddof)
+    expected = [np_func(group, ddof=ddof), np_func(values[-3:], ddof=ddof)]
+    assert_allclose(result, expected, rtol=1e-12)
+
+
 @pytest.mark.parametrize("func", GROUPED_FUNCS)
 def test_num_labels_below_max_label_raises(func):
     """An undersized `num_labels` is refused rather than writing past the result.
