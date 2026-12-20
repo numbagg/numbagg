@@ -288,21 +288,31 @@ def test_nanquantile_scalar_keeps_float32(func):
 
 
 @pytest.mark.parametrize(
-    "quantiles, dtype",
+    "quantiles",
     [
-        # As in numpy, only a Python scalar takes the input's float dtype.
-        (0.5, np.float32),
-        (1, np.float32),
-        (np.float64(0.5), np.float32),
-        (np.array(0.5), np.float64),
-        ([0.25, 0.75], np.float64),
+        0.5,
+        1,
+        np.float64(0.5),
+        np.float32(0.5),
+        np.array(0.5),
+        np.array(0.5, dtype=np.float32),
+        [0.25, 0.75],
+        np.array([0.25, 0.75], dtype=np.float32),
+        np.array([0, 1]),
     ],
+    ids=repr,
 )
 @pytest.mark.parametrize("input_dtype", [np.float32, np.float16])
-def test_nanquantile_result_dtype(quantiles, dtype, input_dtype):
+def test_nanquantile_result_dtype(quantiles, input_dtype):
     x = np.arange(10, dtype=input_dtype)
     result = nanquantile(x, quantiles)
-    assert result.dtype == dtype
+    expected = np.nanquantile(x, quantiles)
+    expected_dtype = expected.dtype
+    # Deliberate deviation: where numpy returns float16, numbagg returns float32,
+    # as its other float-valued functions do; it has no float16 loops.
+    if expected_dtype == np.float16:
+        expected_dtype = np.dtype(np.float32)
+    assert result.dtype == expected_dtype
     assert_allclose(result, np.nanquantile(x.astype(np.float64), quantiles))
 
 
