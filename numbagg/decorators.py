@@ -859,11 +859,14 @@ class ndquantile(NumbaBaseLayout):
             and a.dtype.kind == "f"
             and a.dtype.itemsize <= 4
         )
-        # Gufunc doesn't support a 0-len dimension for quantiles, so we need to make and
-        # then remove a dummy axis. A 0-d array counts as a scalar, as in numpy.
+        # The gufunc has one core dimension for quantiles. Flatten them so
+        # extra dimensions don't broadcast against the input's non-reduced axes.
         quantiles = np.asarray(quantiles)
-        squeeze = quantiles.ndim == 0
-        quantiles = np.atleast_1d(quantiles)
+        if quantiles.ndim > 2:
+            raise ValueError("quantiles must be a scalar, 1-d or 2-d array")
+        quantile_shape = quantiles.shape
+        if quantiles.ndim != 1:
+            quantiles = quantiles.reshape(-1)
 
         # Written so that a NaN quantile fails the check, rather than passing both of
         # `< 0` and `> 1`.
@@ -904,8 +907,8 @@ class ndquantile(NumbaBaseLayout):
 
         # numpy returns quantiles as the first axis, so we move ours to that position too
         result = np.moveaxis(result, -1, 0)
-        if squeeze:
-            result = result.squeeze(axis=0)
+        if len(quantile_shape) != 1:
+            result = result.reshape(quantile_shape + result.shape[1:])
 
         return result
 

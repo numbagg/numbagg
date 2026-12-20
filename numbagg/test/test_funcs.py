@@ -387,6 +387,33 @@ def test_nanquantile_0d_array_quantile(axis):
     assert_array_equal(result, nanquantile(arr, 0.5, axis=axis))
 
 
+@pytest.mark.parametrize("axis", [None, 0, 1])
+def test_nanquantile_multidimensional_quantiles(axis):
+    arr = np.array([[1.0, 2.0, np.nan, 4.0], [5.0, 6.0, 7.0, 8.0]])
+    quantiles = np.array([[0.0, 0.25, 0.5], [0.75, 0.9, 1.0]])
+    result = nanquantile(arr, quantiles, axis=axis)
+    assert_allclose(result, np.nanquantile(arr, quantiles, axis=axis))
+
+
+def test_nanquantile_2d_quantiles_multiple_axes():
+    arr = np.arange(24.0).reshape(2, 3, 4)
+    quantiles = np.array([[0.0, 0.25], [0.75, 1.0]])
+    # NumPy 2.5's _ureduce passes axis=-1 for a tuple of axes, so
+    # _nanquantile_ureduce_func moves axes [-1, 0] instead of both quantile
+    # axes. Use np.quantile on finite data to keep the quantile axes first.
+    result = nanquantile(arr, quantiles, axis=(0, 2))
+    assert_allclose(result, np.quantile(arr, quantiles, axis=(0, 2)))
+
+
+def test_nanquantile_rejects_higher_dimensional_quantiles():
+    arr = np.arange(4.0)
+    quantiles = np.full((2, 2, 2), 0.5)
+    with pytest.raises(ValueError):
+        np.nanquantile(arr, quantiles)
+    with pytest.raises(ValueError):
+        nanquantile(arr, quantiles)
+
+
 def test_nanquantile_no_valid_obs():
     array = np.full((10, 10), np.nan)
     result = nanquantile(array, 0.5)
