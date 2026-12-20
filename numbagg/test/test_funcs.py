@@ -37,6 +37,19 @@ from numbagg.test.util import arrays
 logger = logging.getLogger(__name__)
 
 
+@pytest.mark.parametrize("func, reference", [(nanvar, np.nanvar), (nanstd, np.nanstd)])
+@pytest.mark.parametrize("ddof", [0.5, np.float32(0.25), np.float64(1.5)])
+@pytest.mark.parametrize("dtype", [np.int64, np.float32, np.float64])
+def test_fractional_ddof(func, reference, ddof, dtype):
+    a = np.arange(8, dtype=dtype).reshape(2, 4)
+    if np.issubdtype(dtype, np.floating):
+        a[0, 1] = np.nan
+    result = func(a, axis=1, ddof=ddof)
+    expected = reference(a, axis=1, ddof=ddof)
+    assert result.dtype == expected.dtype
+    assert_allclose(result, expected, rtol=1e-6)
+
+
 @pytest.mark.parametrize("func", [ffill, bfill])
 @pytest.mark.parametrize(
     "axis",

@@ -96,10 +96,10 @@ def nanmean(a, out):
 
 
 @ndaggregate.wrap(
-    signature=float_loops(lambda T, R: (T[:], int64, R[:])),
+    signature=float_loops(lambda T, R: (T[:], float64, R[:])),
     supports_ddof=True,
 )
-def nanvar(a: FloatArrayT, ddof: int, out: FloatArrayT) -> None:
+def nanvar(a: FloatArrayT, ddof: float, out: FloatArrayT) -> None:
     # Running two loops might seem inefficient, but it's 3x faster than a Welford's
     # algorithm. And if we don't compute the mean first, we get numerical instability
     # (which our tests capture so is easy to observe).
@@ -123,10 +123,10 @@ def nanvar(a: FloatArrayT, ddof: int, out: FloatArrayT) -> None:
 
 
 @ndaggregate.wrap(
-    signature=float_loops(lambda T, R: (T[:], int64, R[:])),
+    signature=float_loops(lambda T, R: (T[:], float64, R[:])),
     supports_ddof=True,
 )
-def nanstd(a: FloatArrayT, ddof: int, out: FloatArrayT) -> None:
+def nanstd(a: FloatArrayT, ddof: float, out: FloatArrayT) -> None:
     asum = 0.0
     count = 0
     for ai in a:

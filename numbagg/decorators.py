@@ -340,7 +340,7 @@ class ndaggregate(NumbaBaseSimple):
     def __call__(
         self,
         *arrays: FloatArray,
-        ddof: int = 1,
+        ddof: float = 1,
         axis: AxisLike | None = None,
     ):
         if axis is None:
@@ -358,6 +358,10 @@ class ndaggregate(NumbaBaseSimple):
 
         arrays = tuple(move_axes(a, axis) for a in arrays)
 
+        # Every loop takes a float64 ddof. A NumPy scalar of another dtype
+        # would make _loops compile every loop just to cast this one argument.
+        if self.supports_ddof and isinstance(ddof, (np.integer, np.floating)):
+            ddof = ddof.item()
         operands = (*arrays, ddof) if self.supports_ddof else arrays
         return self._compiled(operands, {})(*operands, axis=-1)
 
