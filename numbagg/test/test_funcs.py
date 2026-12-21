@@ -502,18 +502,21 @@ def test_nanquantile_infinite_values(values, quantile):
 @pytest.mark.filterwarnings("ignore:All-NaN slice encountered")
 def test_nanquantile_integer_quantiles(values, quantile):
     arr = np.asarray(values)
-    # Before 2.4.1, `np.nanquantile` cast a Python int or bool quantile to a float
-    # input's dtype (`if isinstance(q, (int, float)) and a.dtype.kind == "f": q =
-    # np.asanyarray(q, dtype=a.dtype)`), so it interpolated and gave NaN next to an
-    # infinity. numbagg follows numpy 2.4.1 and later, which keep the integer.
-    if (
-        np.lib.NumpyVersion(np.__version__) < "2.4.1"
-        and isinstance(quantile, int)
-        and arr.dtype.kind == "f"
-    ):
-        pytest.skip("numpy < 2.4.1 interpolates a Python-int quantile")
     result = nanquantile(arr, quantile, axis=-1)
-    expected = np.nanquantile(arr, quantile, axis=-1)
+    reference_quantile = quantile
+    if (
+        isinstance(quantile, int)
+        and arr.dtype.kind == "f"
+        and "2.0.0" <= np.lib.NumpyVersion(np.__version__) < "2.4.1"
+    ):
+        # A NumPy quirk numbagg doesn't copy: on these versions `nanquantile` in
+        # `numpy/lib/_nanfunctions_impl.py` casts a Python `int` or `bool` quantile to
+        # a float input's dtype ("Use dtype of array if possible"), so `0` interpolates
+        # like `0.0` and gives NaN next to an infinity, while `np.int64(0)` or `[0]`
+        # takes the element. NumPy 1.26 and 2.4.1+ take the element for both, so
+        # numbagg keeps that one answer and the reference uses a NumPy integer.
+        reference_quantile = np.asarray(quantile)
+    expected = np.nanquantile(arr, reference_quantile, axis=-1)
 
     assert_array_equal(result, expected)
     assert result.dtype == expected.dtype
