@@ -259,6 +259,11 @@ def nanquantile(
     # and we need to use `where` to avoid modifying the original array
     arr = np.where(nans, max_val, arr)
 
+    # numpy interpolates toward the value above the rank even when the rank is a whole
+    # number. That changes the result only if the gap to that value is infinite, so
+    # otherwise skip its index, which costs another selection pass.
+    gap_may_overflow = max_val + np.finfo(arr.dtype).max == np.inf
+
     # two columns for indexes — floor and ceiling
     indexes = np.zeros((len(quantile), 2), dtype=np.int32)
     # store ranks as floats
@@ -269,9 +274,9 @@ def nanquantile(
             continue
         rank = (valid_obs - 1) * quantile[i]
         ranks[i] = rank
-        # A whole-number rank partitions on just its own index: a second index
-        # would cost another selection pass over the array
-        indexes[i] = [int(np.floor(rank)), int(np.ceil(rank))]
+        floor_index = int(np.floor(rank))
+        ceil_index = floor_index + 1 if gap_may_overflow else int(np.ceil(rank))
+        indexes[i] = [floor_index, min(ceil_index, valid_obs - 1)]
 
     # `partition` is similar to a `sort`, but only ensures that the indexes passed to
     # kth are in the correct positions
@@ -287,25 +292,6 @@ def nanquantile(
         proportion = ranks[i] - indexes[i, 0]
 
         floor_val, ceil_val = sorted[indexes[i]]
-
-        if proportion == 0:
-            # numpy still interpolates toward the next value up at a whole-number
-            # rank, so the result is NaN when the value at the rank is infinite or
-            # the next one is `inf`; otherwise it's `floor_val + 0.0`. Everything
-            # after the rank's index is at least `floor_val`, so the next value is
-            # `inf` only if none of them is below it.
-            floor_index = indexes[i, 0]
-            if np.isinf(floor_val):
-                out[i] = np.nan
-                continue
-            next_is_inf = floor_index + 1 < valid_obs
-            if next_is_inf:
-                for j in range(floor_index + 1, len(sorted)):
-                    if sorted[j] < np.inf:
-                        next_is_inf = False
-                        break
-            out[i] = np.nan if next_is_inf else floor_val + 0.0
-            continue
 
         # Match `np.nanquantile`'s two-sided linear interpolation, including the NaN
         # it returns when an infinite endpoint makes the difference `inf - inf` or
