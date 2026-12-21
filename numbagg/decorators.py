@@ -224,17 +224,21 @@ class NumbaBase:
             or any(t is None for t in operand_types)
         ):
             return loops
-        for loop in loops:
+        loop_dtypes = [self._input_dtypes(loop) for loop in loops]
+        # An operand with the same dtype in every loop, such as `ddof` or `window`,
+        # can't choose the loop: numpy casts it to that dtype whichever loop runs.
+        fixed = [len(set(dtypes)) == 1 for dtypes in zip(*loop_dtypes)]
+        for loop, dtypes in zip(loops, loop_dtypes, strict=True):
             # A Python scalar fits any numeric operand of a loop, so only the operands
             # with a dtype decide.
             pairs = [
-                (t, d)
-                for t, d in zip(operand_types, self._input_dtypes(loop), strict=True)
+                (t, d, f)
+                for t, d, f in zip(operand_types, dtypes, fixed, strict=True)
                 if isinstance(t, np.dtype)
             ]
-            if all(np.can_cast(t, d, "safe") for t, d in pairs):
+            if all(np.can_cast(t, d, "safe") for t, d, _ in pairs):
                 # "equiv" lets a byte-swapped array count as the loop's dtype.
-                if all(np.can_cast(t, d, "equiv") for t, d in pairs):
+                if all(f or np.can_cast(t, d, "equiv") for t, d, f in pairs):
                     return (loop,)
                 return loops
         return loops
@@ -358,10 +362,6 @@ class ndaggregate(NumbaBaseSimple):
 
         arrays = tuple(move_axes(a, axis) for a in arrays)
 
-        # Every loop takes a float64 ddof. A NumPy scalar of another dtype
-        # would make _loops compile every loop just to cast this one argument.
-        if self.supports_ddof and isinstance(ddof, (np.integer, np.floating)):
-            ddof = ddof.item()
         operands = (*arrays, ddof) if self.supports_ddof else arrays
         return self._compiled(operands, {})(*operands, axis=-1)
 
