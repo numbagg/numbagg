@@ -911,6 +911,22 @@ class ndquantile(NumbaBaseLayout):
 
         a = move_axes(a, axis)
 
+        # An integer or bool quantile array can only hold 0 and 1 here. For those numpy
+        # doesn't interpolate: the rank `(n - 1) * q` is an integer index, so it takes
+        # that element of the sorted slice, in the input's dtype (the "No interpolation
+        # needed" branch of `_quantile` in `numpy/lib/_function_base_impl.py`). That's
+        # the slice's non-NaN minimum or maximum, exact next to an infinity, where
+        # interpolating gives `inf * 0`. An empty slice has no element to take, and
+        # numpy returns float NaN for it as the interpolating path does; an empty
+        # quantile array has nothing to stack, and the gufunc path handles it.
+        if (
+            quantiles.dtype.kind in "biu"
+            and quantiles.size
+            and a.shape[-1]
+            and not kwargs
+        ):
+            return self._take_extremes(a, quantiles, quantile_shape)
+
         # - 1st array is our input; we've moved the axes to the final axis.
         # - 2nd is the quantiles array, and is always only a single axis.
         # - 3rd array is the result array, and returns a final axis for quantiles.
@@ -939,6 +955,24 @@ class ndquantile(NumbaBaseLayout):
         if len(quantile_shape) != 1:
             result = result.reshape(quantile_shape + result.shape[1:])
 
+        return result
+
+    @staticmethod
+    def _take_extremes(
+        a: np.ndarray, quantiles: np.ndarray, quantile_shape: tuple[int, ...]
+    ) -> np.ndarray:
+        # `a` has its reduced axes moved to one final axis, and `quantiles` is 1-d and
+        # holds only 0 and 1. numbagg's `nanmin` and `nanmax` keep integer and bool
+        # dtypes, give NaN for an all-NaN slice, and return float32 for float16 input
+        # as the interpolating loop does.
+        from numbagg.funcs import nanmax, nanmin
+
+        extremes = {}
+        for q in np.unique(quantiles):
+            extremes[q] = (nanmax if q else nanmin)(a, axis=-1)
+        result = np.stack([extremes[q] for q in quantiles])
+        if len(quantile_shape) != 1:
+            result = result.reshape(quantile_shape + result.shape[1:])
         return result
 
 

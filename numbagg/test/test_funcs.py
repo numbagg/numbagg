@@ -478,6 +478,50 @@ def test_nanquantile_infinite_values(values, quantile):
     assert_array_equal(nanquantile(arr, quantile), np.nanquantile(arr, quantile))
 
 
+@pytest.mark.parametrize(
+    ("values", "quantile"),
+    [
+        # numpy takes the element at an integer quantile's rank rather than
+        # interpolating, so these are exact where `0.0` and `1.0` give NaN
+        ([1.0, np.inf], 0),
+        ([-np.inf, 1.0, 2.0], 0),
+        ([1.0, 2.0, np.inf], 1),
+        ([1.0, np.nan, np.inf], True),
+        (np.array([1, 2, np.inf], dtype=np.float32), np.array([0, 1])),
+        ([[np.nan, np.inf, 1.0], [np.nan, np.nan, np.nan]], [[1, 0]]),
+        # ...and keep an integer or bool input's dtype
+        (np.array([1, 5, 3]), 1),
+        (np.array([1, 5, 3]), [0, 1]),
+        (np.array([1, 5, 3], dtype=np.uint8), np.array([1, 0], dtype=np.int8)),
+        (np.array([2**60 + 1, 2**60 + 3]), 1),
+        (np.array([True, False]), 0),
+        # an empty integer quantile array gives an empty result
+        ([1.0, 2.0], np.array([], dtype=int)),
+    ],
+)
+@pytest.mark.filterwarnings("ignore:All-NaN slice encountered")
+def test_nanquantile_integer_quantiles(values, quantile):
+    arr = np.asarray(values)
+    result = nanquantile(arr, quantile, axis=-1)
+    reference_quantile = quantile
+    if (
+        isinstance(quantile, int)
+        and arr.dtype.kind == "f"
+        and "2.0.0" <= np.lib.NumpyVersion(np.__version__) < "2.4.1"
+    ):
+        # A NumPy quirk numbagg doesn't copy: on these versions `nanquantile` in
+        # `numpy/lib/_nanfunctions_impl.py` casts a Python `int` or `bool` quantile to
+        # a float input's dtype ("Use dtype of array if possible"), so `0` interpolates
+        # like `0.0` and gives NaN next to an infinity, while `np.int64(0)` or `[0]`
+        # takes the element. NumPy 1.26 and 2.4.1+ take the element for both, so
+        # numbagg keeps that one answer and the reference uses a NumPy integer.
+        reference_quantile = np.asarray(quantile)
+    expected = np.nanquantile(arr, reference_quantile, axis=-1)
+
+    assert_array_equal(result, expected)
+    assert result.dtype == expected.dtype
+
+
 def test_wraps():
     assert move_exp_nanmean.__name__ == "move_exp_nanmean"
     assert move_exp_nanmean.__repr__() == "numbagg.move_exp_nanmean"
