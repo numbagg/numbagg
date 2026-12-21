@@ -841,6 +841,22 @@ class ndmovematrix(NumbaBaseLayout):
         return self._compiled(operands, kwargs)(*operands, **kwargs)
 
 
+_NUMPY_QUANTILE_EXACT_SCALAR_TYPE = np.lib.NumpyVersion(np.__version__) >= "2.4.0"
+
+
+def _is_weak_quantile(quantiles) -> bool:
+    """Whether numpy treats this quantile as a Python scalar for the result dtype.
+
+    numpy 2.4's `quantile` and `nanquantile` test `type(q) in (int, float)`, so a
+    `np.float64` quantile promotes float32 input to float64. Earlier versions test
+    `isinstance(q, (int, float))`, under which `np.float64`, a `float` subclass,
+    takes the input's dtype.
+    """
+    if _NUMPY_QUANTILE_EXACT_SCALAR_TYPE:
+        return type(quantiles) in (int, float)
+    return isinstance(quantiles, (int, float))
+
+
 class ndquantile(NumbaBaseLayout):
     def __call__(
         self,
@@ -849,19 +865,28 @@ class ndquantile(NumbaBaseLayout):
         axis: AxisLike | None = None,
         **kwargs,
     ) -> np.ndarray:
-        # numpy gives a Python-scalar quantile the dtype of float input, so the median
-        # of a float32 array is float32, while a list or an array of quantiles keeps
-        # its own dtype and promotes float32 input to float64. This follows that
-        # for float32 and float16 input, returning float32 for both as the other
-        # float-valued functions do, but keeps the quantile itself in float64.
+        # For float input numpy keeps the input's dtype unless the quantiles are
+        # floats wider than it: a Python-scalar quantile takes the input's dtype, so
+        # the median of a float32 array is float32, an integer or bool quantile array
+        # leaves the input's dtype alone, and float quantiles promote with it, so a
+        # list of floats gives float64 and a float32 array keeps float32. Which
+        # scalars count as Python scalars depends on the numpy version (see
+        # `_is_weak_quantile`). This follows numpy for float32 and float16 input,
+        # returning float32 where numpy keeps either, as the other float-valued
+        # functions do, but keeps the quantile itself in float64.
+        weak = _is_weak_quantile(quantiles)
+        quantiles = np.asarray(quantiles)
         float32_result = (
-            isinstance(quantiles, (int, float))
-            and a.dtype.kind == "f"
+            a.dtype.kind == "f"
             and a.dtype.itemsize <= 4
+            and (
+                weak
+                or quantiles.dtype.kind in "biu"
+                or (quantiles.dtype.kind == "f" and quantiles.dtype.itemsize <= 4)
+            )
         )
         # The gufunc has one core dimension for quantiles. Flatten them so
         # extra dimensions don't broadcast against the input's non-reduced axes.
-        quantiles = np.asarray(quantiles)
         if quantiles.ndim > 2:
             raise ValueError("quantiles must be a scalar, 1-d or 2-d array")
         quantile_shape = quantiles.shape

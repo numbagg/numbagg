@@ -231,8 +231,9 @@ def nanmin(a):
         return amin
 
 
-# `ndquantile` picks the loop: float32 for a Python-scalar quantile of float32 or
-# float16 input, and float64 otherwise. The quantiles stay float64 in both.
+# `ndquantile` picks the loop: float32 for float32 or float16 input unless numpy's
+# promotion with the quantiles gives float64 (see `ndquantile.__call__`), and
+# float64 otherwise. The quantiles stay float64 in both.
 @ndquantile.wrap(
     (
         [
