@@ -478,6 +478,35 @@ def test_nanquantile_infinite_values(values, quantile):
     assert_array_equal(nanquantile(arr, quantile), np.nanquantile(arr, quantile))
 
 
+@pytest.mark.parametrize(
+    ("values", "quantile"),
+    [
+        # numpy takes the element at an integer quantile's rank rather than
+        # interpolating, so these are exact where `0.0` and `1.0` give NaN
+        ([1.0, np.inf], 0),
+        ([-np.inf, 1.0, 2.0], 0),
+        ([1.0, 2.0, np.inf], 1),
+        ([1.0, np.nan, np.inf], True),
+        (np.array([1, 2, np.inf], dtype=np.float32), np.array([0, 1])),
+        ([[np.nan, np.inf, 1.0], [np.nan, np.nan, np.nan]], [[1, 0]]),
+        # ...and keep an integer or bool input's dtype
+        (np.array([1, 5, 3]), 1),
+        (np.array([1, 5, 3]), [0, 1]),
+        (np.array([1, 5, 3], dtype=np.uint8), np.array([1, 0], dtype=np.int8)),
+        (np.array([2**60 + 1, 2**60 + 3]), 1),
+        (np.array([True, False]), 0),
+    ],
+)
+@pytest.mark.filterwarnings("ignore:All-NaN slice encountered")
+def test_nanquantile_integer_quantiles(values, quantile):
+    arr = np.asarray(values)
+    result = nanquantile(arr, quantile, axis=-1)
+    expected = np.nanquantile(arr, quantile, axis=-1)
+
+    assert_array_equal(result, expected)
+    assert result.dtype == expected.dtype
+
+
 def test_wraps():
     assert move_exp_nanmean.__name__ == "move_exp_nanmean"
     assert move_exp_nanmean.__repr__() == "numbagg.move_exp_nanmean"
