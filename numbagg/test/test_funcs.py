@@ -502,6 +502,16 @@ def test_nanquantile_infinite_values(values, quantile):
 @pytest.mark.filterwarnings("ignore:All-NaN slice encountered")
 def test_nanquantile_integer_quantiles(values, quantile):
     arr = np.asarray(values)
+    # Before 2.4.1, `np.nanquantile` cast a Python int or bool quantile to a float
+    # input's dtype (`if isinstance(q, (int, float)) and a.dtype.kind == "f": q =
+    # np.asanyarray(q, dtype=a.dtype)`), so it interpolated and gave NaN next to an
+    # infinity. numbagg follows numpy 2.4.1 and later, which keep the integer.
+    if (
+        np.lib.NumpyVersion(np.__version__) < "2.4.1"
+        and isinstance(quantile, int)
+        and arr.dtype.kind == "f"
+    ):
+        pytest.skip("numpy < 2.4.1 interpolates a Python-int quantile")
     result = nanquantile(arr, quantile, axis=-1)
     expected = np.nanquantile(arr, quantile, axis=-1)
 
