@@ -917,8 +917,14 @@ class ndquantile(NumbaBaseLayout):
         # needed" branch of `_quantile` in `numpy/lib/_function_base_impl.py`). That's
         # the slice's non-NaN minimum or maximum, exact next to an infinity, where
         # interpolating gives `inf * 0`. An empty slice has no element to take, and
-        # numpy returns float NaN for it as the interpolating path does.
-        if quantiles.dtype.kind in "biu" and a.shape[-1] and not kwargs:
+        # numpy returns float NaN for it as the interpolating path does; an empty
+        # quantile array has nothing to stack, and the gufunc path handles it.
+        if (
+            quantiles.dtype.kind in "biu"
+            and quantiles.size
+            and a.shape[-1]
+            and not kwargs
+        ):
             return self._take_extremes(a, quantiles, quantile_shape)
 
         # - 1st array is our input; we've moved the axes to the final axis.

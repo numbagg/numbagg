@@ -495,6 +495,8 @@ def test_nanquantile_infinite_values(values, quantile):
         (np.array([1, 5, 3], dtype=np.uint8), np.array([1, 0], dtype=np.int8)),
         (np.array([2**60 + 1, 2**60 + 3]), 1),
         (np.array([True, False]), 0),
+        # an empty integer quantile array gives an empty result
+        ([1.0, 2.0], np.array([], dtype=int)),
     ],
 )
 @pytest.mark.filterwarnings("ignore:All-NaN slice encountered")
