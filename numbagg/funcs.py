@@ -259,6 +259,11 @@ def nanquantile(
     # and we need to use `where` to avoid modifying the original array
     arr = np.where(nans, max_val, arr)
 
+    # numpy interpolates toward the value above the rank even when the rank is a whole
+    # number. That changes the result only if the gap to that value is infinite, so
+    # otherwise skip its index, which costs another selection pass.
+    gap_may_overflow = max_val + np.finfo(arr.dtype).max == np.inf
+
     # two columns for indexes — floor and ceiling
     indexes = np.zeros((len(quantile), 2), dtype=np.int32)
     # store ranks as floats
@@ -269,10 +274,9 @@ def nanquantile(
             continue
         rank = (valid_obs - 1) * quantile[i]
         ranks[i] = rank
-        # numpy takes the neighbour above the floor even when the rank is a whole
-        # number, so an infinite neighbour reaches the interpolation below
         floor_index = int(np.floor(rank))
-        indexes[i] = [floor_index, min(floor_index + 1, valid_obs - 1)]
+        ceil_index = floor_index + 1 if gap_may_overflow else int(np.ceil(rank))
+        indexes[i] = [floor_index, min(ceil_index, valid_obs - 1)]
 
     # `partition` is similar to a `sort`, but only ensures that the indexes passed to
     # kth are in the correct positions

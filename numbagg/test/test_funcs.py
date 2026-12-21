@@ -446,6 +446,9 @@ def test_nanquantile_no_valid_obs():
         ([-np.inf, np.inf], 0.5),
         ([-np.inf, -np.inf, 3.0], 0.5),
         ([-np.inf, 1.0, 2.0], 0.1),
+        # finite values whose gap overflows to `inf` at a whole-number rank
+        ([-1.7e308, -1e308, 1.7e308], 0.5),
+        (np.array([-3.4e38, -1e38, 3.4e38], dtype=np.float32), 0.5),
         # ...and an infinity for these
         ([-np.inf, 1.0, 2.0], 0.3),
         ([-np.inf, 1.0, 2.0], 0.25),
@@ -453,8 +456,9 @@ def test_nanquantile_no_valid_obs():
         ([1.0, 2.0, np.inf], 0.6),
     ],
 )
-# numpy warns computing `inf - inf` and `inf * 0`
+# numpy warns computing `inf - inf` and `inf * 0`, and when a finite gap overflows
 @pytest.mark.filterwarnings("ignore:invalid value encountered")
+@pytest.mark.filterwarnings("ignore:overflow encountered")
 def test_nanquantile_infinite_values(values, quantile):
     arr = np.array(values)
 
