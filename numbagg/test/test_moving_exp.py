@@ -550,6 +550,7 @@ def test_move_exp_moments_inf():
         assert_array_equal(np.isnan(result), [True, False, True, True, True])
 
 
+@pytest.mark.filterwarnings("ignore:overflow encountered")
 @pytest.mark.parametrize("scales", [(1e160, 1.0), (1.0, 1e160), (1e160, 1e160)])
 def test_move_exp_moments_overflow(scales):
     # Squaring these values overflows, which should give NaN rather than a finite value.
