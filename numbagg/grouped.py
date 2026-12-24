@@ -1,3 +1,4 @@
+import numba
 import numpy as np
 from numba.core import types
 from numba.extending import overload
@@ -167,67 +168,92 @@ def group_nansum_of_squares(
             out[label] += values[indices] ** 2
 
 
-@groupndreduce.wrap(supports_bool=False, supports_ints=False, supports_ddof=True)
-def group_nanvar(
-    values: FloatArray, labels: IntArray, ddof: int, out: FloatArray
-) -> None:
-    sums = np.zeros(out.shape, dtype=values.dtype)
-    sums_of_squares = np.zeros(out.shape, dtype=values.dtype)
-    counts = np.zeros(out.shape, dtype=np.int64)
-    out[:] = np.nan
+# Redo a group about its mean when its shifted sum of squares exceeds the centered
+# value by more than this factor, i.e. when the subtraction cancelled ~10 bits.
+_REDO_ABOVE = 1024.0
 
-    # Calculate sums, sum of squares, and counts
+
+@numba.njit
+def _sums_of_squared_deviations(values, labels, sums_of_squares, counts):
+    """Each group's sum of squared deviations from its mean, and its count.
+
+    One pass, shifted by each group's first value: `sum(d^2) - sum(d)^2 / n` with
+    `d = x - first`, accumulated in float64. As the first value is one of the
+    group's values, the subtraction cancels at most a factor of `n`; where it
+    would cancel more than `_REDO_ABOVE`, a second pass about the mean redoes it
+    exactly, so the result matches the two-pass `funcs.nanvar`.
+    """
+    shifts = np.zeros(sums_of_squares.shape, dtype=np.float64)
+    sums = np.zeros(sums_of_squares.shape, dtype=np.float64)
+    sums_of_squares[:] = 0.0
+    counts[:] = 0
     for indices in np.ndindex(values.shape):
         label = labels[indices]
         if label < 0:
             continue
-
         value = values[indices]
         if not np.isnan(value):
+            if counts[label] == 0:
+                shifts[label] = value
             counts[label] += 1
-            sums[label] += value
-            sums_of_squares[label] += value**2
+            deviation = value - shifts[label]
+            sums[label] += deviation
+            sums_of_squares[label] += deviation * deviation
 
-    # Calculate for each group
+    redo = False
+    for label in range(len(sums)):
+        count = max(counts[label], 1)
+        centered = sums_of_squares[label] - sums[label] * sums[label] / count
+        if centered * _REDO_ABOVE < sums_of_squares[label]:
+            redo = True
+        sums_of_squares[label] = centered
+
+    if redo:
+        for label in range(len(sums)):
+            shifts[label] += sums[label] / max(counts[label], 1)
+            sums[label] = 0.0
+            sums_of_squares[label] = 0.0
+        for indices in np.ndindex(values.shape):
+            label = labels[indices]
+            if label < 0:
+                continue
+            value = values[indices]
+            if not np.isnan(value):
+                deviation = value - shifts[label]
+                sums[label] += deviation
+                sums_of_squares[label] += deviation * deviation
+        for label in range(len(sums)):
+            sums_of_squares[label] -= sums[label] * sums[label] / max(counts[label], 1)
+
+
+@groupndreduce.wrap(supports_bool=False, supports_ints=False, supports_ddof=True)
+def group_nanvar(
+    values: FloatArray, labels: IntArray, ddof: int, out: FloatArray
+) -> None:
+    sums_of_squares = np.empty(out.shape, dtype=np.float64)
+    counts = np.empty(out.shape, dtype=np.int64)
+    _sums_of_squared_deviations(values, labels, sums_of_squares, counts)
     for label in range(len(out)):
-        count = counts[label]
-        denom = count - ddof
+        denom = counts[label] - ddof
         if denom <= 0:
             out[label] = np.nan
         else:
-            out[label] = (sums_of_squares[label] - (sums[label] ** 2 / count)) / denom
+            out[label] = sums_of_squares[label] / denom
 
 
 @groupndreduce.wrap(supports_bool=False, supports_ints=False, supports_ddof=True)
 def group_nanstd(
     values: FloatArray, labels: IntArray, ddof: int, out: FloatArray
 ) -> None:
-    sums = np.zeros(out.shape, dtype=values.dtype)
-    sums_of_squares = np.zeros(out.shape, dtype=values.dtype)
-    counts = np.zeros(out.shape, dtype=np.int64)
-    out[:] = np.nan
-
-    # Calculate sums, sum of squares, and counts
-    for indices in np.ndindex(values.shape):
-        label = labels[indices]
-        if label < 0:
-            continue
-
-        value = values[indices]
-        if not np.isnan(value):
-            counts[label] += 1
-            sums[label] += value
-            sums_of_squares[label] += value**2
-
+    sums_of_squares = np.empty(out.shape, dtype=np.float64)
+    counts = np.empty(out.shape, dtype=np.int64)
+    _sums_of_squared_deviations(values, labels, sums_of_squares, counts)
     for label in range(len(out)):
-        count = counts[label]
-        denom = count - ddof
+        denom = counts[label] - ddof
         if denom <= 0:
             out[label] = np.nan
         else:
-            out[label] = np.sqrt(
-                (sums_of_squares[label] - (sums[label] ** 2 / count)) / denom
-            )
+            out[label] = np.sqrt(sums_of_squares[label] / denom)
 
 
 @groupndreduce.wrap(keeps_bool=True)
