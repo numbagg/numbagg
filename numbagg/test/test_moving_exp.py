@@ -548,3 +548,16 @@ def test_move_exp_moments_inf():
         move_exp_nancorr(a1, a2, alpha=0.5),
     ]:
         assert_array_equal(np.isnan(result), [True, False, True, True, True])
+
+
+@pytest.mark.parametrize("scales", [(1e160, 1.0), (1.0, 1e160), (1e160, 1e160)])
+def test_move_exp_moments_overflow(scales):
+    # Squaring these values overflows, which should give NaN rather than a finite value.
+    rng = np.random.default_rng(1)
+    a1 = rng.standard_normal(50) * scales[0]
+    a2 = rng.standard_normal(50) * scales[1]
+
+    assert np.isnan(move_exp_nancorr(a1, a2, alpha=0.2)[-1])
+    largest = max((a1, a2), key=lambda a: np.abs(a).max())
+    assert np.isnan(move_exp_nanvar(largest, alpha=0.2)[-1])
+    assert np.isnan(move_exp_nanstd(largest, alpha=0.2)[-1])

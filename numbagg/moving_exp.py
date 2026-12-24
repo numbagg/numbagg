@@ -325,7 +325,8 @@ def move_exp_nancorr(
 
         if weight >= min_weight and bias > 0:
             denominator = np.sqrt(sum_sq_dev1 * sum_sq_dev2)
-            if denominator > 0:
+            # An overflow to infinity would otherwise give a correlation of zero.
+            if 0 < denominator < np.inf:
                 out[i] = sum_dev1_dev2 / denominator
             else:
                 out[i] = np.nan
