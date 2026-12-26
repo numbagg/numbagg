@@ -437,6 +437,25 @@ def test_nanquantile_rejects_higher_dimensional_quantiles():
         nanquantile(arr, quantiles)
 
 
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_nanmedian_infinite_values(dtype):
+    a = np.array(
+        [
+            [1, 2, np.inf],
+            [1, np.nan, np.inf],
+            [np.inf, np.nan, np.nan],
+            [-np.inf, -np.inf, 3],
+            [-np.inf, np.nan, np.inf],
+        ],
+        dtype=dtype,
+    )
+    result = nanmedian(a, axis=-1)
+    with np.errstate(invalid="ignore"):  # averaging opposite infinities
+        expected = np.nanmedian(a, axis=-1)
+    assert result.dtype == expected.dtype
+    assert_array_equal(result, expected)
+
+
 def test_nanquantile_no_valid_obs():
     array = np.full((10, 10), np.nan)
     result = nanquantile(array, 0.5)
