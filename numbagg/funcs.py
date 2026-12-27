@@ -349,8 +349,17 @@ def ffill(a: NumericArrayT, limit: int, out: NumericArrayT) -> None:
 count = nancount
 
 
+# Keep nanquantile's axis, dtype and out handling, but select the middle value(s)
+# directly. Interpolating at q=0.5 can give NaN even for [1, 2, inf] (0 * inf).
+@ndquantile.wrap((nanquantile.signature, nanquantile.layout))
+def _nanmedian(
+    a: FloatArrayT, _quantile: NDArray[np.float64], out: FloatArrayT
+) -> None:
+    out[0] = np.nanmedian(a)
+
+
 def nanmedian(a: np.ndarray, *, axis: AxisLike | None = None, **kwargs) -> np.ndarray:
-    return nanquantile(a, quantiles=0.5, axis=axis, **kwargs)
+    return _nanmedian(a, quantiles=0.5, axis=axis, **kwargs)
 
 
 @ndmatrix.wrap(

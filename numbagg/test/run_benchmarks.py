@@ -53,7 +53,7 @@ def _func_label(func_name: str) -> str:
     if "matrix" in func_name:
         return f"`{func_name}`[^6]"
     func = getattr(numbagg, func_name)
-    # `nanmedian` is a plain wrapper around `nanquantile` rather than a decorated
+    # `nanmedian` is a plain wrapper around `_nanmedian` rather than a decorated
     # gufunc, so it has no `supports_parallel` attribute. It inherits the
     # parallelism of the function it delegates to, so default to parallel.
     if getattr(func, "supports_parallel", True):

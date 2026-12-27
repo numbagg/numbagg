@@ -942,7 +942,7 @@ class ndquantile(NumbaBaseLayout):
         # locally. So I'm ignoring so that we can still raise errors on other
         # warnings.
         func_name = getattr(self.func, "__name__", "")
-        if func_name in ["nanquantile"]:
+        if func_name in ["nanquantile", "_nanmedian"]:
             warn: Literal["ignore", "warn"] = "ignore"
         else:
             warn = "warn"

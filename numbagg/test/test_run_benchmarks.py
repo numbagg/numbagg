@@ -1,7 +1,7 @@
 """Tests for the benchmark-table generator in `run_benchmarks.py`.
 
 These cover the parts that silently mishandled functions which aren't decorated
-gufuncs — `nanmedian` is a plain wrapper around `nanquantile`, so it has neither
+gufuncs — `nanmedian` is a plain wrapper around `_nanmedian`, so it has neither
 `numbagg.<name>` as its `__repr__` nor a `supports_parallel` attribute — and the
 assembly of the summary table, whose rows and columns have to come out in a stable
 order for the README's committed copy to be diffable.
