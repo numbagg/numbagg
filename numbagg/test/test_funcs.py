@@ -14,6 +14,7 @@ from numpy.testing import (
 
 from numbagg import (
     AGGREGATION_FUNCS,
+    OTHER_FUNCS,
     allnan,
     anynan,
     bfill,
@@ -78,7 +79,7 @@ def test_fill_axis_not_exactly_one(func, axis):
         func(array, axis=axis)
 
 
-@pytest.mark.parametrize("func", [*AGGREGATION_FUNCS, ffill, bfill])
+@pytest.mark.parametrize("func", [*AGGREGATION_FUNCS, *OTHER_FUNCS])
 def test_pandas_frame_built_outside_benchmark(func, array):
     # Only the operation, not constructing its input frame, belongs in each round.
     with patch("numbagg.test.conftest._df_of_array", wraps=_df_of_array) as make_frame:

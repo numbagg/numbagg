@@ -108,10 +108,10 @@ MOVE_MATRIX_FUNCS = [
     move_covmatrix,
 ]
 
+# `count` is an alias of `nancount`, so listing both would test it twice.
 AGGREGATION_FUNCS = [
     allnan,
     anynan,
-    count,
     nanargmax,
     nanargmin,
     nancount,
