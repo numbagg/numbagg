@@ -53,6 +53,45 @@ def _zero_sum_impl(out):
     return lambda out: out.dtype.type(0)
 
 
+def zero_sums(out):
+    """An array of zeros to accumulate one sum per element of `out` in: a new float64
+    array if `out` is a narrower float, for the same reason as in `zero_sum`, and
+    otherwise `out` itself, which saves allocating and copying a second array."""
+    raise NotImplementedError  # only callable from numba
+
+
+def _is_narrow_float(dtype) -> bool:
+    return isinstance(dtype, types.Float) and dtype.bitwidth < 64
+
+
+@overload(zero_sums)
+def _zero_sums_impl(out):
+    if _is_narrow_float(out.dtype):
+        return lambda out: np.zeros(out.shape, np.float64)
+
+    def impl(out):
+        out[:] = 0
+        return out
+
+    return impl
+
+
+def store_sums(out, sums):
+    """Write the sums accumulated in `zero_sums(out)` to `out`."""
+    raise NotImplementedError  # only callable from numba
+
+
+@overload(store_sums)
+def _store_sums_impl(out, sums):
+    if _is_narrow_float(out.dtype):
+
+        def impl(out, sums):
+            out[:] = sums
+
+        return impl
+    return lambda out, sums: None
+
+
 def normalize_axis(axis: Any) -> tuple[int, ...]:
     """
     Normalize any axis spelling numpy accepts into a tuple of ints.

@@ -4,7 +4,7 @@ from numba.extending import overload
 from numba.np.numpy_support import as_dtype
 
 from .decorators import groupndreduce, sum_result
-from .utils import FloatArray, GenericArray, IntArray, zero_sum
+from .utils import FloatArray, GenericArray, IntArray, store_sums, zero_sums
 
 
 def _int64_result(dtype: np.dtype) -> np.dtype:
@@ -30,7 +30,7 @@ def _empty_group_value_impl(out):
 @groupndreduce.wrap(supports_ints=False)
 def group_nanmean(values: GenericArray, labels: IntArray, out: GenericArray) -> None:
     counts = np.zeros(out.shape, dtype=np.int64)
-    sums = np.full(out.shape, zero_sum(out))
+    sums = zero_sums(out)
 
     for indices in np.ndindex(values.shape):
         label = labels[indices]
@@ -52,7 +52,7 @@ def group_nanmean(values: GenericArray, labels: IntArray, out: GenericArray) -> 
 
 @groupndreduce.wrap(result=sum_result)
 def group_nansum(values: GenericArray, labels: IntArray, out: GenericArray) -> None:
-    sums = np.full(out.shape, zero_sum(out))
+    sums = zero_sums(out)
     for indices in np.ndindex(values.shape):
         label = labels[indices]
         if label < 0:
@@ -62,7 +62,7 @@ def group_nansum(values: GenericArray, labels: IntArray, out: GenericArray) -> N
         if not np.isnan(value):
             sums[label] += value
 
-    out[:] = sums
+    store_sums(out, sums)
 
 
 @groupndreduce.wrap(result=_int64_result)
@@ -160,7 +160,7 @@ def group_nanprod(values: GenericArray, labels: IntArray, out: GenericArray) -> 
 def group_nansum_of_squares(
     values: GenericArray, labels: IntArray, out: GenericArray
 ) -> None:
-    sums = np.full(out.shape, zero_sum(out))
+    sums = zero_sums(out)
     for indices in np.ndindex(values.shape):
         label = labels[indices]
         if label < 0:
@@ -168,7 +168,7 @@ def group_nansum_of_squares(
         if not np.isnan(values[indices]):
             sums[label] += values[indices] ** 2
 
-    out[:] = sums
+    store_sums(out, sums)
 
 
 @groupndreduce.wrap(supports_bool=False, supports_ints=False, supports_ddof=True)
