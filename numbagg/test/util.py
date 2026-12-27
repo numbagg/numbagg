@@ -72,25 +72,23 @@ def array_generator(func_name, dtypes):
         yield np.array(inf, dtype=np.float64)
         yield np.array(nan, dtype=np.float64)
 
-    # automate a bunch of arrays to test
-    ss = {}
-    ss[0] = {"size": 0, "shapes": [(0,), (0, 0), (2, 0), (2, 0, 1)]}
-    ss[1] = {"size": 8, "shapes": [(8,)]}
-    ss[2] = {"size": 12, "shapes": [(2, 6), (3, 4)]}
-    ss[3] = {"size": 16, "shapes": [(2, 2, 4)]}
-    ss[4] = {"size": 24, "shapes": [(1, 2, 3, 4)]}
-
-    # some large arrays to ensure numerical precision
-    ss[5] = {"size": 1_000, "shapes": [(1_000,)]}
-    ss[6] = {"size": 10_000, "shapes": [(100, 100)]}
-    ss[7] = {"size": 1_000_000, "shapes": [(1_000, 1_000)]}
-    ss[8] = {"size": 1_000_000, "shapes": [(100, 10_000)]}
+    # automate a bunch of arrays to test, as (size, shapes) pairs
+    sizes_and_shapes: list[tuple[int, list[tuple[int, ...]]]] = [
+        (0, [(0,), (0, 0), (2, 0), (2, 0, 1)]),
+        (8, [(8,)]),
+        (12, [(2, 6), (3, 4)]),
+        (16, [(2, 2, 4)]),
+        (24, [(1, 2, 3, 4)]),
+        # some large arrays to ensure numerical precision
+        (1_000, [(1_000,)]),
+        (10_000, [(100, 100)]),
+        (1_000_000, [(1_000, 1_000)]),
+        (1_000_000, [(100, 10_000)]),
+    ]
 
     for seed in (1, 2):
         rs = np.random.RandomState(seed)
-        for ndim in ss:
-            size = ss[ndim]["size"]
-            shapes = ss[ndim]["shapes"]
+        for size, shapes in sizes_and_shapes:
             for dtype in dtypes:
                 a = np.arange(size, dtype=dtype)
                 if issubclass(a.dtype.type, np.inexact):
@@ -103,7 +101,7 @@ def array_generator(func_name, dtypes):
                     idx = rs.rand(*a.shape) < 0.2
                     a[idx] *= -1
                 rs.shuffle(a)
-                for shape in shapes:  # ty:ignore[not-iterable]
+                for shape in shapes:
                     yield a.reshape(shape)
 
     # non-contiguous arrays

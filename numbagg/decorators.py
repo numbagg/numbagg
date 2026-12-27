@@ -224,17 +224,21 @@ class NumbaBase:
             or any(t is None for t in operand_types)
         ):
             return loops
-        for loop in loops:
+        loop_dtypes = [self._input_dtypes(loop) for loop in loops]
+        # An operand with the same dtype in every loop, such as `ddof` or `window`,
+        # can't choose the loop: numpy casts it to that dtype whichever loop runs.
+        fixed = [len(set(dtypes)) == 1 for dtypes in zip(*loop_dtypes)]
+        for loop, dtypes in zip(loops, loop_dtypes, strict=True):
             # A Python scalar fits any numeric operand of a loop, so only the operands
             # with a dtype decide.
             pairs = [
-                (t, d)
-                for t, d in zip(operand_types, self._input_dtypes(loop), strict=True)
+                (t, d, f)
+                for t, d, f in zip(operand_types, dtypes, fixed, strict=True)
                 if isinstance(t, np.dtype)
             ]
-            if all(np.can_cast(t, d, "safe") for t, d in pairs):
+            if all(np.can_cast(t, d, "safe") for t, d, _ in pairs):
                 # "equiv" lets a byte-swapped array count as the loop's dtype.
-                if all(np.can_cast(t, d, "equiv") for t, d in pairs):
+                if all(f or np.can_cast(t, d, "equiv") for t, d, f in pairs):
                     return (loop,)
                 return loops
         return loops
@@ -340,7 +344,7 @@ class ndaggregate(NumbaBaseSimple):
     def __call__(
         self,
         *arrays: FloatArray,
-        ddof: int = 1,
+        ddof: float = 1,
         axis: AxisLike | None = None,
     ):
         if axis is None:
@@ -585,9 +589,14 @@ class groupndreduce(NumbaBase):
         supports_ddof: bool = False,
         supports_bool: bool = True,
         supports_ints: bool = True,
+        keeps_bool: bool = False,
         result: Callable[[np.dtype], np.dtype] = lambda dtype: dtype,
     ) -> None:
         self.supports_bool: bool = supports_bool
+        # Whether bool input gives a bool result, rather than being converted to
+        # int32. The reduction runs on a zero-copy uint8 view, which numba reduces
+        # faster than bool; uint8's lowest value, 0, is `False`.
+        self.keeps_bool: bool = keeps_bool
         self.supports_ints: bool = supports_ints
         self.supports_ddof: bool = supports_ddof
         # The result's dtype, given the values' dtype.
@@ -637,6 +646,7 @@ class groupndreduce(NumbaBase):
                 "labels must be an integer array; it's expected to have already been factorized with a function such as `pd.factorize`"
             )
 
+        bool_result = False
         if values.dtype == np.bool_:
             if not self.supports_bool:
                 func_name = getattr(self.func, "__name__", "<unknown>")
@@ -644,7 +654,11 @@ class groupndreduce(NumbaBase):
                     f"{func_name} does not support boolean input. "
                     "Convert to a numeric type first."
                 )
-            values = values.astype(np.int32)
+            if self.keeps_bool:
+                values = values.view(np.uint8)
+                bool_result = True
+            else:
+                values = values.astype(np.int32)
 
         # `int` so that a label at the dtype's maximum doesn't overflow the add. Empty
         # labels observe no group, so they stand in for a largest label of -1 rather
@@ -713,7 +727,7 @@ class groupndreduce(NumbaBase):
         args += (result,)
 
         gufunc(*args)
-        return result
+        return result.view(np.bool_) if bool_result else result
 
 
 class NumbaBaseLayout(NumbaBase):
@@ -831,19 +845,57 @@ class ndmovematrix(NumbaBaseLayout):
         return self._compiled(operands, kwargs)(*operands, **kwargs)
 
 
+_NUMPY_QUANTILE_EXACT_SCALAR_TYPE = np.lib.NumpyVersion(np.__version__) >= "2.4.0"
+
+
+def _is_weak_quantile(quantiles) -> bool:
+    """Whether numpy treats this quantile as a Python scalar for the result dtype.
+
+    numpy 2.4's `quantile` and `nanquantile` test `type(q) in (int, float)`, so a
+    `np.float64` quantile promotes float32 input to float64. Earlier versions test
+    `isinstance(q, (int, float))`, under which `np.float64`, a `float` subclass,
+    takes the input's dtype.
+    """
+    if _NUMPY_QUANTILE_EXACT_SCALAR_TYPE:
+        return type(quantiles) in (int, float)
+    return isinstance(quantiles, (int, float))
+
+
 class ndquantile(NumbaBaseLayout):
     def __call__(
         self,
-        a: NDArray[np.float64],
+        a: np.ndarray,
         quantiles: float | Iterable[float],
         axis: AxisLike | None = None,
         **kwargs,
-    ) -> NDArray[np.float64]:
-        # Gufunc doesn't support a 0-len dimension for quantiles, so we need to make and
-        # then remove a dummy axis. A 0-d array counts as a scalar, as in numpy.
+    ) -> np.ndarray:
+        # For float input numpy keeps the input's dtype unless the quantiles are
+        # floats wider than it: a Python-scalar quantile takes the input's dtype, so
+        # the median of a float32 array is float32, an integer or bool quantile array
+        # leaves the input's dtype alone, and float quantiles promote with it, so a
+        # list of floats gives float64 and a float32 array keeps float32. Which
+        # scalars count as Python scalars depends on the numpy version (see
+        # `_is_weak_quantile`). This follows numpy for float32 and float16 input,
+        # returning float32 where numpy keeps either, as the other float-valued
+        # functions do, but keeps the quantile itself in float64.
+        weak = _is_weak_quantile(quantiles)
         quantiles = np.asarray(quantiles)
-        squeeze = quantiles.ndim == 0
-        quantiles = np.atleast_1d(quantiles)
+        float32_result = (
+            a.dtype.kind == "f"
+            and a.dtype.itemsize <= 4
+            and (
+                weak
+                or quantiles.dtype.kind in "biu"
+                or (quantiles.dtype.kind == "f" and quantiles.dtype.itemsize <= 4)
+            )
+        )
+        # The gufunc has one core dimension for quantiles. Flatten them so
+        # extra dimensions don't broadcast against the input's non-reduced axes.
+        if quantiles.ndim > 2:
+            raise ValueError("quantiles must be a scalar, 1-d or 2-d array")
+        quantile_shape = quantiles.shape
+        if quantiles.ndim != 1:
+            quantiles = quantiles.reshape(-1)
 
         # Written so that a NaN quantile fails the check, rather than passing both of
         # `< 0` and `> 1`.
@@ -859,12 +911,32 @@ class ndquantile(NumbaBaseLayout):
 
         a = move_axes(a, axis)
 
+        # An integer or bool quantile array can only hold 0 and 1 here. For those numpy
+        # doesn't interpolate: the rank `(n - 1) * q` is an integer index, so it takes
+        # that element of the sorted slice, in the input's dtype (the "No interpolation
+        # needed" branch of `_quantile` in `numpy/lib/_function_base_impl.py`). That's
+        # the slice's non-NaN minimum or maximum, exact next to an infinity, where
+        # interpolating gives `inf * 0`. An empty slice has no element to take, and
+        # numpy returns float NaN for it as the interpolating path does; an empty
+        # quantile array has nothing to stack, and the gufunc path handles it.
+        if (
+            quantiles.dtype.kind in "biu"
+            and quantiles.size
+            and a.shape[-1]
+            and not kwargs
+        ):
+            return self._take_extremes(a, quantiles, quantile_shape)
+
         # - 1st array is our input; we've moved the axes to the final axis.
         # - 2nd is the quantiles array, and is always only a single axis.
         # - 3rd array is the result array, and returns a final axis for quantiles.
         axes: list[int] = [-1, -1, -1]
 
-        gufunc = self._compiled((a, quantiles), kwargs)
+        # The loops' quantiles are float64 in both, so numpy can't choose between
+        # them by operand dtype; compile just the one this call needs.
+        quantiles = quantiles.astype(np.float64, copy=False)
+        loop = self.signature[1] if float32_result else self.signature[0]
+        gufunc = self.gufunc((loop,), target=self.target)
         # TODO: `nanquantile` raises a warning here for the default test
         # fixture; I can't figure out where it's coming from, and can't reproduce it
         # locally. So I'm ignoring so that we can still raise errors on other
@@ -880,9 +952,27 @@ class ndquantile(NumbaBaseLayout):
 
         # numpy returns quantiles as the first axis, so we move ours to that position too
         result = np.moveaxis(result, -1, 0)
-        if squeeze:
-            result = result.squeeze(axis=0)
+        if len(quantile_shape) != 1:
+            result = result.reshape(quantile_shape + result.shape[1:])
 
+        return result
+
+    @staticmethod
+    def _take_extremes(
+        a: np.ndarray, quantiles: np.ndarray, quantile_shape: tuple[int, ...]
+    ) -> np.ndarray:
+        # `a` has its reduced axes moved to one final axis, and `quantiles` is 1-d and
+        # holds only 0 and 1. numbagg's `nanmin` and `nanmax` keep integer and bool
+        # dtypes, give NaN for an all-NaN slice, and return float32 for float16 input
+        # as the interpolating loop does.
+        from numbagg.funcs import nanmax, nanmin
+
+        extremes = {}
+        for q in np.unique(quantiles):
+            extremes[q] = (nanmax if q else nanmin)(a, axis=-1)
+        result = np.stack([extremes[q] for q in quantiles])
+        if len(quantile_shape) != 1:
+            result = result.reshape(quantile_shape + result.shape[1:])
         return result
 
 

@@ -427,6 +427,56 @@ def test_counts_sums_and_positions_past_the_values_dtype(dtype):
         assert_array_equal(result, exp, err_msg=repr(func))
 
 
+@pytest.mark.parametrize(
+    "dtype", ["?", "i1", "u1", "i2", "u2", "i4", "u4", "i8", "u8", "f4", "f8"]
+)
+@pytest.mark.parametrize(
+    "func", [group_nanfirst, group_nanlast, group_nanmin, group_nanmax]
+)
+def test_empty_group_value(func, dtype):
+    """A group with no values gets NaN for floats, and the lowest value of the
+    dtype for integers and bools, which have no NaN."""
+    values = np.array([1, 0, 1, 1], dtype)
+    labels = np.array([0, 0, 2, 2])
+
+    result = func(values, labels)
+
+    assert result.dtype == dtype
+    if dtype.startswith("f"):
+        empty = np.nan
+    elif dtype == "?":
+        empty = False
+    else:
+        empty = np.iinfo(dtype).min
+    assert_array_equal(result[1], empty)
+    # The other groups are unaffected.
+    assert_array_equal(result[[0, 2]], [func(values[:2], labels[:2])[0], 1])
+
+
+@pytest.mark.parametrize(
+    "func, numpy_func",
+    [
+        (group_nanmin, np.min),
+        (group_nanmax, np.max),
+        (group_nanfirst, lambda x: x[0]),
+        (group_nanlast, lambda x: x[-1]),
+    ],
+)
+def test_bool_keeps_dtype(func, numpy_func):
+    """Bool input gives a bool result, as `np.min` and `np.max` do on a bool array,
+    and a group with no values gets `False`, bool's lowest value."""
+    values = np.array([True, False, True, True, False, False, True])
+    labels = np.array([0, 0, 2, 2, 3, 3, 4])
+
+    result = func(values, labels)
+
+    expected = np.array([numpy_func(values[labels == label]) for label in [0, 2, 3, 4]])
+    assert result.dtype == np.bool_
+    assert expected.dtype == np.bool_
+    assert_array_equal(result[[0, 2, 3, 4]], expected)
+    assert_array_equal(result[1], False)
+
+
 def test_numeric_int_nanmean():
     values = np.array([1, 2, 3, 4, 5, 6], dtype=np.int32)
     labels = np.array([0, 0, 0, 1, 1, 2], dtype=np.int32)

@@ -1,3 +1,5 @@
+from fractions import Fraction
+
 import numpy as np
 import pytest
 from numpy.testing import assert_allclose, assert_array_equal
@@ -13,7 +15,7 @@ from numbagg import (
     move_exp_nanvar,
 )
 
-from .conftest import COMPARISONS
+from .conftest import COMPARISONS, n_data_arrays
 
 
 @pytest.mark.parametrize(
@@ -245,7 +247,6 @@ def test_move_exp_nans_var(func_n, alpha):
     expected = np.array([True, True])
     assert_allclose(result, expected)
 
-    # # NEXT: why does this return a different result to the one above??
     array = np.array([0.95, np.nan, 1.0])
     result = np.isnan(func(*[array] * n, alpha=alpha))
     expected = np.array([True, True, False])
@@ -443,10 +444,6 @@ def test_move_exp_axis_empty(axis):
     assert_array_equal(result, array)
 
 
-# `move_exp_nancorr` and `move_exp_nancov` take two arrays; everything else takes one.
-_MOVE_EXP_NARGS = {move_exp_nancorr: 2, move_exp_nancov: 2}
-
-
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 @pytest.mark.parametrize("func", MOVE_EXP_FUNCS, ids=lambda func: func.__name__)
 def test_move_exp_dtype_preservation(func, dtype):
@@ -455,7 +452,7 @@ def test_move_exp_dtype_preservation(func, dtype):
     # selected the float64 loop and every function here returned float64 for
     # float32 input, unlike the windowed functions.
     array = np.random.default_rng(0).standard_normal(20).astype(dtype)
-    n = _MOVE_EXP_NARGS.get(func, 1)
+    n = n_data_arrays(func)
 
     assert func(*[array] * n, alpha=0.2).dtype == dtype
 
@@ -471,7 +468,7 @@ def test_move_exp_dtype_is_set_by_the_data_not_the_decay_parameters(func, dtype)
     # 2-D data so that `alpha_nd` is genuinely ND: with 1-D data it would be
     # identical to `alpha_1d` and the per-element `alpha` path would go untested.
     array = np.random.default_rng(0).standard_normal((4, 20)).astype(dtype)
-    args = [array] * _MOVE_EXP_NARGS.get(func, 1)
+    args = [array] * n_data_arrays(func)
     alpha_1d = np.full(20, 0.2)
     alpha_nd = np.full(array.shape, 0.2)
 
@@ -479,3 +476,89 @@ def test_move_exp_dtype_is_set_by_the_data_not_the_decay_parameters(func, dtype)
     assert func(*args, alpha=alpha_nd).dtype == dtype
     assert func(*args, alpha=0.2, min_weight=np.float64(0.5)).dtype == dtype
     assert func(*args, alpha=alpha_1d.astype(np.float32)).dtype == dtype
+
+
+def _exact_exp_moments(a1, a2, alpha):
+    """Final `var`, `cov` & `corr` of `move_exp_*`, computed with exact arithmetic."""
+    decay = 1 - Fraction(alpha)
+    x1 = [Fraction(float(x)) for x in a1]
+    x2 = [Fraction(float(x)) for x in a2]
+    weights = [decay**i for i in reversed(range(len(x1)))]
+
+    total = sum(weights)
+    mean1 = sum(w * x for w, x in zip(weights, x1)) / total
+    mean2 = sum(w * x for w, x in zip(weights, x2)) / total
+    var1 = sum(w * (x - mean1) ** 2 for w, x in zip(weights, x1)) / total
+    var2 = sum(w * (x - mean2) ** 2 for w, x in zip(weights, x2)) / total
+    cov = sum(w * (x - mean1) * (y - mean2) for w, x, y in zip(weights, x1, x2)) / total
+    bias = 1 - sum(w**2 for w in weights) / total**2
+
+    return float(var1 / bias), float(cov / bias), float(cov) / float(var1 * var2) ** 0.5
+
+
+@pytest.mark.parametrize(
+    ("offset", "dtype"),
+    [(0.0, np.float64), (1.75e9, np.float64), (1e4, np.float32)],
+)
+@pytest.mark.parametrize("case", ["constant offset", "outlier first", "level change"])
+def test_move_exp_moments_vs_exact_reference(offset, dtype, case):
+    rng = np.random.default_rng(0)
+    a1 = rng.standard_normal(60) + offset
+    a2 = 0.5 * a1 + rng.standard_normal(60)
+    if case == "outlier first":
+        a1[0] += 1e6
+    elif case == "level change":
+        a1[:20] -= 1e4
+    a1, a2 = a1.astype(dtype), a2.astype(dtype)
+
+    var, cov, corr = _exact_exp_moments(a1, a2, alpha=0.25)
+
+    assert_allclose(move_exp_nanvar(a1, alpha=0.25)[-1], var, rtol=1e-5)
+    assert_allclose(move_exp_nanstd(a1, alpha=0.25)[-1], var**0.5, rtol=1e-5)
+    assert_allclose(move_exp_nancov(a1, a2, alpha=0.25)[-1], cov, rtol=1e-5)
+    assert_allclose(move_exp_nancorr(a1, a2, alpha=0.25)[-1], corr, rtol=1e-5)
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("alpha", [0.01, 0.5, 0.99])
+def test_move_exp_moments_stay_in_range(alpha, dtype):
+    rng = np.random.default_rng(0)
+    offsets = np.array([0.0, 1e4, 1e8, 1e9])[:, None]
+    a1 = (rng.standard_normal((4, 1000)) + offsets).astype(dtype)
+    a2 = (rng.standard_normal((4, 1000)) + offsets).astype(dtype)
+
+    assert (move_exp_nanvar(a1, alpha=alpha)[:, 1:] >= 0).all()
+    assert (move_exp_nanstd(a1, alpha=alpha)[:, 1:] >= 0).all()
+    corr = move_exp_nancorr(a1, a2, alpha=alpha)
+    assert np.nanmax(np.abs(corr)) <= 1 + 1e-12
+
+
+def test_move_exp_nanvar_constant_is_zero():
+    assert_array_equal(move_exp_nanvar(np.full(50, 1e8 + 0.1), alpha=0.1)[1:], 0.0)
+
+
+def test_move_exp_moments_inf():
+    a1 = np.array([1.0, 2.0, np.inf, 3.0, 4.0])
+    a2 = np.array([1.0, 3.0, 2.0, 5.0, 4.0])
+
+    for result in [
+        move_exp_nanvar(a1, alpha=0.5),
+        move_exp_nanstd(a1, alpha=0.5),
+        move_exp_nancov(a1, a2, alpha=0.5),
+        move_exp_nancorr(a1, a2, alpha=0.5),
+    ]:
+        assert_array_equal(np.isnan(result), [True, False, True, True, True])
+
+
+@pytest.mark.filterwarnings("ignore:overflow encountered")
+@pytest.mark.parametrize("scales", [(1e160, 1.0), (1.0, 1e160), (1e160, 1e160)])
+def test_move_exp_moments_overflow(scales):
+    # Squaring these values overflows, which should give NaN rather than a finite value.
+    rng = np.random.default_rng(1)
+    a1 = rng.standard_normal(50) * scales[0]
+    a2 = rng.standard_normal(50) * scales[1]
+
+    assert np.isnan(move_exp_nancorr(a1, a2, alpha=0.2)[-1])
+    largest = max((a1, a2), key=lambda a: np.abs(a).max())
+    assert np.isnan(move_exp_nanvar(largest, alpha=0.2)[-1])
+    assert np.isnan(move_exp_nanstd(largest, alpha=0.2)[-1])

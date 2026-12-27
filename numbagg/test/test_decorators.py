@@ -31,6 +31,8 @@ from numbagg.decorators import (
     ndreduce,
 )
 
+from .conftest import n_data_arrays
+
 DTYPES = ["?", "i1", "i2", "u2", "i4", "i8", "u8", "f2", "f4", "f8", ">f4", ">i8"]
 DTYPES += ["c16", "O", "M8[ns]"]
 PAIR_DTYPES = ["?", "i2", "u2", "i4", "u8", "f2", "f4", "f8"]
@@ -43,14 +45,6 @@ FUNCS = list(
         if isinstance(f, NumbaBase) and not isinstance(f, groupndreduce | ndfill)
     )
 )
-
-
-def n_data_arrays(func) -> int:
-    if isinstance(func, ndmove | ndmoveexp):
-        n_arrays = sum(getattr(t, "ndim", 0) > 0 for t in func.signature[0][:-1])
-        # `ndmoveexp` also passes `alpha` as an array.
-        return n_arrays - isinstance(func, ndmoveexp)
-    return 1
 
 
 def calls(func, arrays):
@@ -76,6 +70,7 @@ def calls(func, arrays):
         return [
             lambda: func(*arrays, window=2),
             lambda: func(*arrays, window=np.int64(2)),
+            lambda: func(*arrays, window=np.int32(2)),
             lambda: func(*arrays, window=2, dtype="f8"),
             lambda: func(*arrays[:-1], arrays[-1].tolist(), window=2),
         ]
@@ -83,6 +78,8 @@ def calls(func, arrays):
         return [
             lambda: func(*arrays, axis=-1),
             lambda: func(*arrays, ddof=np.int64(0), axis=-1),
+            lambda: func(*arrays, ddof=np.int32(0), axis=-1),
+            lambda: func(*arrays, ddof=np.array(1), axis=-1),
             lambda: func(*arrays, ddof=2**31, axis=-1),
         ]
     variants = [lambda: func(*arrays, axis=-1)]
@@ -152,6 +149,34 @@ def test_float_input_compiles_one_loop(func, clear_numba_cache, monkeypatch):
         calls(func, arrays)[0]()
 
     assert n_loops == [1, 1]
+
+
+@pytest.mark.parametrize(
+    ("func", "kwargs"),
+    [
+        (numbagg.nanvar, {"ddof": np.int32(1)}),
+        (numbagg.nanvar, {"ddof": np.array(1)}),
+        (numbagg.move_mean, {"window": np.int32(2)}),
+    ],
+    ids=["ddof-int32", "ddof-0d-array", "window-int32"],
+)
+def test_fixed_dtype_parameter_compiles_one_loop(
+    func, kwargs, clear_numba_cache, monkeypatch
+):
+    # `ddof` and `window` have the same dtype in every loop, so they can't choose
+    # the loop, and a numpy scalar of another dtype still compiles just one.
+    n_loops = []
+    gufunc = func.gufunc
+
+    def record(*args, **kw):
+        compiled = gufunc(*args, **kw)
+        n_loops.append(compiled.ntypes)
+        return compiled
+
+    monkeypatch.setattr(func, "gufunc", record)
+    func(np.arange(1.0, 13).reshape(3, 4), axis=-1, **kwargs)
+
+    assert n_loops == [1]
 
 
 # The functions whose loops `float_loops` builds.

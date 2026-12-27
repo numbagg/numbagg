@@ -1,6 +1,7 @@
 import logging
 import sys
 from functools import partial
+from unittest.mock import patch
 
 import numpy as np
 import pytest
@@ -30,10 +31,23 @@ from numbagg import (
     nanvar,
 )
 from numbagg.moving_exp import move_exp_nanmean
-from numbagg.test.conftest import COMPARISONS
+from numbagg.test.conftest import COMPARISONS, _df_of_array
 from numbagg.test.util import arrays
 
 logger = logging.getLogger(__name__)
+
+
+@pytest.mark.parametrize("func, reference", [(nanvar, np.nanvar), (nanstd, np.nanstd)])
+@pytest.mark.parametrize("ddof", [0.5, np.float32(0.25), np.float64(1.5)])
+@pytest.mark.parametrize("dtype", [np.int64, np.float32, np.float64])
+def test_fractional_ddof(func, reference, ddof, dtype):
+    a = np.arange(8, dtype=dtype).reshape(2, 4)
+    if np.issubdtype(dtype, np.floating):
+        a[0, 1] = np.nan
+    result = func(a, axis=1, ddof=ddof)
+    expected = reference(a, axis=1, ddof=ddof)
+    assert result.dtype == expected.dtype
+    assert_allclose(result, expected, rtol=1e-6)
 
 
 @pytest.mark.parametrize("func", [ffill, bfill])
@@ -62,6 +76,17 @@ def test_fill_axis_not_exactly_one(func, axis):
 
     with pytest.raises(ValueError, match="exactly one axis can be passed"):
         func(array, axis=axis)
+
+
+@pytest.mark.parametrize("func", [*AGGREGATION_FUNCS, ffill, bfill])
+def test_pandas_frame_built_outside_benchmark(func, array):
+    # Only the operation, not constructing its input frame, belongs in each round.
+    with patch("numbagg.test.conftest._df_of_array", wraps=_df_of_array) as make_frame:
+        run = COMPARISONS[func]["pandas"](array)
+        make_frame.assert_called_once_with(array)
+        run()
+        run()
+        make_frame.assert_called_once()
 
 
 @pytest.mark.parametrize(
@@ -151,16 +176,38 @@ def functions():
     # yield anynan, bn.anynan, np.inf
     # yield allnan, bn.allnan, np.inf
     yield nancount, slow_count, np.inf
-    yield (
-        lambda x: nanquantile(x, [0.25, 0.75]),
-        lambda x: np.nanquantile(x, [0.25, 0.75]),
-        5,
-    )
-    yield (
-        lambda x: nanquantile(x, 0.5),
-        lambda x: np.nanquantile(x, 0.5),
-        5,
-    )
+    yield nanquantile_list, np_nanquantile_list, 5
+    yield nanquantile_scalar, np_nanquantile_scalar, 5
+
+
+QUANTILES = [0.25, 0.75]
+
+
+def nanquantile_list(x, axis):
+    return nanquantile(x, QUANTILES, axis=axis)
+
+
+def np_nanquantile_list(x, axis):
+    if x.size == 0:
+        # numpy's `nanquantile` short-circuits empty input to `np.nanmean(a, axis)`,
+        # which drops the quantile axis. numbagg keeps it, returning all-NaN float64
+        # with the quantiles first.
+        reduced = np.nanmean(x, axis=axis)
+        return np.full((len(QUANTILES), *np.shape(reduced)), np.nan)
+    result = np.nanquantile(x, QUANTILES, axis=axis)
+    # numpy reduces along an axis with `np.apply_along_axis`, which takes the output
+    # dtype from the first 1-D slice. An all-NaN slice returns NaN in the input dtype,
+    # so float32 input whose first slice is all-NaN comes back float32; any other
+    # float32 input gives float64, as numbagg does.
+    return result.astype(np.float64) if result.dtype == np.float32 else result
+
+
+def nanquantile_scalar(x, axis):
+    return nanquantile(x, 0.5, axis=axis)
+
+
+def np_nanquantile_scalar(x, axis):
+    return np.nanquantile(x, 0.5, axis=axis)
 
 
 @pytest.mark.filterwarnings("ignore:Degrees of freedom <= 0 for slice")
@@ -171,6 +218,10 @@ def functions():
 def test_numerical_results_identical(numbagg_func, comp_func, decimal):
     msg = "\nfunc %s | input %s (%s) | shape %s | axis %s\n"
     msg += "\nInput array:\n%s\n"
+    # Raising the same error on both sides passes without a comparison, so a pair
+    # whose call is broken — e.g. a wrapper that doesn't accept `axis` — would pass
+    # every case untested. Count the cases that compared results.
+    compared = 0
     for i, arr in enumerate(arrays(numbagg_func.__name__)):
         for axis in list(range(-arr.ndim, arr.ndim)) + [None]:
             with np.errstate(invalid="ignore"):
@@ -209,6 +260,7 @@ def test_numerical_results_identical(numbagg_func, comp_func, decimal):
             else:
                 assert actualraised == desiredraised
 
+                compared += 1
                 actual = np.asarray(actual)
                 desired = np.asarray(desired)
 
@@ -234,6 +286,54 @@ def test_numerical_results_identical(numbagg_func, comp_func, decimal):
                 da = actual.dtype
                 dd = desired.dtype
                 assert_equal(da, dd, err_msg % (da, dd))
+
+    assert compared > 0, "no case compared results; check the pair accepts `axis`"
+
+
+@pytest.mark.parametrize(
+    "func",
+    [lambda x: nanquantile(x, 0.5), nanmedian],
+    ids=["nanquantile", "nanmedian"],
+)
+def test_nanquantile_scalar_keeps_float32(func):
+    x = np.arange(10, dtype=np.float32)
+    assert func(x).dtype == np.float32
+
+
+@pytest.mark.parametrize(
+    "quantiles",
+    [
+        0.5,
+        1,
+        np.float64(0.5),
+        np.float32(0.5),
+        np.array(0.5),
+        np.array(0.5, dtype=np.float32),
+        [0.25, 0.75],
+        np.array([0.25, 0.75], dtype=np.float32),
+        np.array([0, 1]),
+    ],
+    ids=repr,
+)
+@pytest.mark.parametrize("input_dtype", [np.float32, np.float16])
+def test_nanquantile_result_dtype(quantiles, input_dtype):
+    x = np.arange(10, dtype=input_dtype)
+    result = nanquantile(x, quantiles)
+    expected = np.nanquantile(x, quantiles)
+    expected_dtype = expected.dtype
+    # Deliberate deviation: where numpy returns float16, numbagg returns float32,
+    # as its other float-valued functions do; it has no float16 loops.
+    if expected_dtype == np.float16:
+        expected_dtype = np.dtype(np.float32)
+    assert result.dtype == expected_dtype
+    assert_allclose(result, np.nanquantile(x.astype(np.float64), quantiles))
+
+
+def test_nanquantile_float32_keeps_quantile_precision():
+    # The quantile stays float64 in the float32 loop: as float32, 0.3 would be
+    # 0.30000001, putting the rank just past 3 and returning a sliver above 0.
+    x = (np.arange(11) % 3).astype(np.float32)
+    assert nanquantile(x, 0.3) == 0.0
 
 
 @pytest.mark.parametrize("axis", [None, -1, 1, (1, 2), (0,), (-1, -2), [1, 2], [0]])
@@ -310,6 +410,33 @@ def test_nanquantile_0d_array_quantile(axis):
     assert_array_equal(result, nanquantile(arr, 0.5, axis=axis))
 
 
+@pytest.mark.parametrize("axis", [None, 0, 1])
+def test_nanquantile_multidimensional_quantiles(axis):
+    arr = np.array([[1.0, 2.0, np.nan, 4.0], [5.0, 6.0, 7.0, 8.0]])
+    quantiles = np.array([[0.0, 0.25, 0.5], [0.75, 0.9, 1.0]])
+    result = nanquantile(arr, quantiles, axis=axis)
+    assert_allclose(result, np.nanquantile(arr, quantiles, axis=axis))
+
+
+def test_nanquantile_2d_quantiles_multiple_axes():
+    arr = np.arange(24.0).reshape(2, 3, 4)
+    quantiles = np.array([[0.0, 0.25], [0.75, 1.0]])
+    # NumPy 2.5's _ureduce passes axis=-1 for a tuple of axes, so
+    # _nanquantile_ureduce_func moves axes [-1, 0] instead of both quantile
+    # axes. Use np.quantile on finite data to keep the quantile axes first.
+    result = nanquantile(arr, quantiles, axis=(0, 2))
+    assert_allclose(result, np.quantile(arr, quantiles, axis=(0, 2)))
+
+
+def test_nanquantile_rejects_higher_dimensional_quantiles():
+    arr = np.arange(4.0)
+    quantiles = np.full((2, 2, 2), 0.5)
+    with pytest.raises(ValueError):
+        np.nanquantile(arr, quantiles)
+    with pytest.raises(ValueError):
+        nanquantile(arr, quantiles)
+
+
 def test_nanquantile_no_valid_obs():
     array = np.full((10, 10), np.nan)
     result = nanquantile(array, 0.5)
@@ -332,6 +459,9 @@ def test_nanquantile_no_valid_obs():
         ([-np.inf, np.inf], 0.5),
         ([-np.inf, -np.inf, 3.0], 0.5),
         ([-np.inf, 1.0, 2.0], 0.1),
+        # finite values whose gap overflows to `inf` at a whole-number rank
+        ([-1.7e308, -1e308, 1.7e308], 0.5),
+        (np.array([-3.4e38, -1e38, 3.4e38], dtype=np.float32), 0.5),
         # ...and an infinity for these
         ([-np.inf, 1.0, 2.0], 0.3),
         ([-np.inf, 1.0, 2.0], 0.25),
@@ -339,12 +469,57 @@ def test_nanquantile_no_valid_obs():
         ([1.0, 2.0, np.inf], 0.6),
     ],
 )
-# numpy warns computing `inf - inf` and `inf * 0`
+# numpy warns computing `inf - inf` and `inf * 0`, and when a finite gap overflows
 @pytest.mark.filterwarnings("ignore:invalid value encountered")
+@pytest.mark.filterwarnings("ignore:overflow encountered")
 def test_nanquantile_infinite_values(values, quantile):
     arr = np.array(values)
 
     assert_array_equal(nanquantile(arr, quantile), np.nanquantile(arr, quantile))
+
+
+@pytest.mark.parametrize(
+    ("values", "quantile"),
+    [
+        # numpy takes the element at an integer quantile's rank rather than
+        # interpolating, so these are exact where `0.0` and `1.0` give NaN
+        ([1.0, np.inf], 0),
+        ([-np.inf, 1.0, 2.0], 0),
+        ([1.0, 2.0, np.inf], 1),
+        ([1.0, np.nan, np.inf], True),
+        (np.array([1, 2, np.inf], dtype=np.float32), np.array([0, 1])),
+        ([[np.nan, np.inf, 1.0], [np.nan, np.nan, np.nan]], [[1, 0]]),
+        # ...and keep an integer or bool input's dtype
+        (np.array([1, 5, 3]), 1),
+        (np.array([1, 5, 3]), [0, 1]),
+        (np.array([1, 5, 3], dtype=np.uint8), np.array([1, 0], dtype=np.int8)),
+        (np.array([2**60 + 1, 2**60 + 3]), 1),
+        (np.array([True, False]), 0),
+        # an empty integer quantile array gives an empty result
+        ([1.0, 2.0], np.array([], dtype=int)),
+    ],
+)
+@pytest.mark.filterwarnings("ignore:All-NaN slice encountered")
+def test_nanquantile_integer_quantiles(values, quantile):
+    arr = np.asarray(values)
+    result = nanquantile(arr, quantile, axis=-1)
+    reference_quantile = quantile
+    if (
+        isinstance(quantile, int)
+        and arr.dtype.kind == "f"
+        and "2.0.0" <= np.lib.NumpyVersion(np.__version__) < "2.4.1"
+    ):
+        # A NumPy quirk numbagg doesn't copy: on these versions `nanquantile` in
+        # `numpy/lib/_nanfunctions_impl.py` casts a Python `int` or `bool` quantile to
+        # a float input's dtype ("Use dtype of array if possible"), so `0` interpolates
+        # like `0.0` and gives NaN next to an infinity, while `np.int64(0)` or `[0]`
+        # takes the element. NumPy 1.26 and 2.4.1+ take the element for both, so
+        # numbagg keeps that one answer and the reference uses a NumPy integer.
+        reference_quantile = np.asarray(quantile)
+    expected = np.nanquantile(arr, reference_quantile, axis=-1)
+
+    assert_array_equal(result, expected)
+    assert result.dtype == expected.dtype
 
 
 def test_wraps():

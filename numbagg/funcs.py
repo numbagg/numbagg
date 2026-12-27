@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import numpy as np
-from numba import bool_, float64, int64, njit
+from numba import bool_, float32, float64, int64, njit
 from numpy.typing import NDArray
 
 from numbagg.decorators import (
@@ -96,10 +96,10 @@ def nanmean(a, out):
 
 
 @ndaggregate.wrap(
-    signature=float_loops(lambda T, R: (T[:], int64, R[:])),
+    signature=float_loops(lambda T, R: (T[:], float64, R[:])),
     supports_ddof=True,
 )
-def nanvar(a: FloatArrayT, ddof: int, out: FloatArrayT) -> None:
+def nanvar(a: FloatArrayT, ddof: float, out: FloatArrayT) -> None:
     # Running two loops might seem inefficient, but it's 3x faster than a Welford's
     # algorithm. And if we don't compute the mean first, we get numerical instability
     # (which our tests capture so is easy to observe).
@@ -123,10 +123,10 @@ def nanvar(a: FloatArrayT, ddof: int, out: FloatArrayT) -> None:
 
 
 @ndaggregate.wrap(
-    signature=float_loops(lambda T, R: (T[:], int64, R[:])),
+    signature=float_loops(lambda T, R: (T[:], float64, R[:])),
     supports_ddof=True,
 )
-def nanstd(a: FloatArrayT, ddof: int, out: FloatArrayT) -> None:
+def nanstd(a: FloatArrayT, ddof: float, out: FloatArrayT) -> None:
     asum = 0.0
     count = 0
     for ai in a:
@@ -231,9 +231,20 @@ def nanmin(a):
         return amin
 
 
-@ndquantile.wrap(([(float64[:], float64[:], float64[:])], "(n),(m)->(m)"))
+# `ndquantile` picks the loop: float32 for float32 or float16 input unless numpy's
+# promotion with the quantiles gives float64 (see `ndquantile.__call__`), and
+# float64 otherwise. The quantiles stay float64 in both.
+@ndquantile.wrap(
+    (
+        [
+            (float64[:], float64[:], float64[:]),
+            (float32[:], float64[:], float32[:]),
+        ],
+        "(n),(m)->(m)",
+    )
+)
 def nanquantile(
-    arr: NDArray[np.float64], quantile: NDArray[np.float64], out: NDArray[np.float64]
+    arr: FloatArrayT, quantile: NDArray[np.float64], out: FloatArrayT
 ) -> None:
     nans = np.isnan(arr)
     valid_obs = arr.size - np.sum(nans)
@@ -248,6 +259,11 @@ def nanquantile(
     # and we need to use `where` to avoid modifying the original array
     arr = np.where(nans, max_val, arr)
 
+    # numpy interpolates toward the value above the rank even when the rank is a whole
+    # number. That changes the result only if the gap to that value is infinite, so
+    # otherwise skip its index, which costs another selection pass.
+    gap_may_overflow = max_val + np.finfo(arr.dtype).max == np.inf
+
     # two columns for indexes — floor and ceiling
     indexes = np.zeros((len(quantile), 2), dtype=np.int32)
     # store ranks as floats
@@ -258,10 +274,9 @@ def nanquantile(
             continue
         rank = (valid_obs - 1) * quantile[i]
         ranks[i] = rank
-        # numpy takes the neighbour above the floor even when the rank is a whole
-        # number, so an infinite neighbour reaches the interpolation below
         floor_index = int(np.floor(rank))
-        indexes[i] = [floor_index, min(floor_index + 1, valid_obs - 1)]
+        ceil_index = floor_index + 1 if gap_may_overflow else int(np.ceil(rank))
+        indexes[i] = [floor_index, min(ceil_index, valid_obs - 1)]
 
     # `partition` is similar to a `sort`, but only ensures that the indexes passed to
     # kth are in the correct positions
@@ -334,9 +349,7 @@ def ffill(a: NumericArrayT, limit: int, out: NumericArrayT) -> None:
 count = nancount
 
 
-def nanmedian(
-    a: NDArray[np.float64], *, axis: AxisLike | None = None, **kwargs
-) -> np.ndarray:
+def nanmedian(a: np.ndarray, *, axis: AxisLike | None = None, **kwargs) -> np.ndarray:
     return nanquantile(a, quantiles=0.5, axis=axis, **kwargs)
 
 
