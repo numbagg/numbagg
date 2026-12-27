@@ -4,6 +4,8 @@ import pytest
 from .. import (
     bfill,
     ffill,
+    group_nanstd,
+    group_nanvar,
     move_corrmatrix,
     move_covmatrix,
     move_exp_nancorrmatrix,
@@ -11,6 +13,7 @@ from .. import (
     nancorrmatrix,
     nancovmatrix,
 )
+from .conftest import numbagg_group_setup
 
 
 @pytest.fixture(
@@ -126,6 +129,29 @@ def test_benchmark_matrix(benchmark, func, func_callable, shape):
     """
     benchmark.group = f"{func}|{shape}"
     benchmark(func_callable)
+
+
+@pytest.mark.parametrize("func", [group_nanvar, group_nanstd], indirect=True)
+@pytest.mark.parametrize(
+    "shape", [pytest.param((100, 100_000), marks=pytest.mark.slow)], indirect=True
+)
+@pytest.mark.parametrize("first", ["typical", "outlier"])
+@pytest.mark.benchmark(warmup=True, warmup_iterations=1)
+def test_benchmark_group_var_redo(benchmark, func, array, first):
+    """
+    `group_nanvar` and `group_nanstd` shift each group by its first value and redo
+    the pass about the mean when that shift cancels badly. With an outlier first in
+    one group of every row, the redo runs on every row; otherwise it never does.
+
+    The redo needs a group much larger than the cancellation threshold of 1024: in a
+    smaller group the outlier dominates the group's own variance, so the shifted sum
+    of squares is at most `n` times the centered one and no redo is needed.
+    """
+    if first == "outlier":
+        array = array.copy()
+        array[..., 0] = 1e3
+    benchmark.group = f"{func}|{array.shape}|{first}"
+    benchmark(numbagg_group_setup(func, array))
 
 
 # Because this clears the cache, it really slows down running the tests. So we only run

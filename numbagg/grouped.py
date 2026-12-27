@@ -1,5 +1,5 @@
-import numba
 import numpy as np
+from numba import njit
 
 from .decorators import groupndreduce, sum_result
 from .utils import FloatArray, GenericArray, IntArray
@@ -143,7 +143,28 @@ def group_nansum_of_squares(
 _REDO_ABOVE = 1024.0
 
 
-@numba.njit
+@njit
+def _shifted_sums(values, labels, shifts, sums, sums_of_squares, counts, take_first):
+    """Each group's count, and sums of its values' deviations from its shift and of
+    their squares. With `take_first`, each group's first value becomes its shift."""
+    sums[:] = 0.0
+    sums_of_squares[:] = 0.0
+    counts[:] = 0
+    for indices in np.ndindex(values.shape):
+        label = labels[indices]
+        if label < 0:
+            continue
+        value = values[indices]
+        if not np.isnan(value):
+            if take_first and counts[label] == 0:
+                shifts[label] = value
+            counts[label] += 1
+            deviation = value - shifts[label]
+            sums[label] += deviation
+            sums_of_squares[label] += deviation * deviation
+
+
+@njit
 def _sums_of_squared_deviations(values, labels, sums_of_squares, counts):
     """Each group's sum of squared deviations from its mean, and its count.
 
@@ -153,47 +174,20 @@ def _sums_of_squared_deviations(values, labels, sums_of_squares, counts):
     would cancel more than `_REDO_ABOVE`, a second pass about the mean redoes it
     exactly, so the result matches the two-pass `funcs.nanvar`.
     """
-    shifts = np.zeros(sums_of_squares.shape, dtype=np.float64)
-    sums = np.zeros(sums_of_squares.shape, dtype=np.float64)
-    sums_of_squares[:] = 0.0
-    counts[:] = 0
-    for indices in np.ndindex(values.shape):
-        label = labels[indices]
-        if label < 0:
-            continue
-        value = values[indices]
-        if not np.isnan(value):
-            if counts[label] == 0:
-                shifts[label] = value
-            counts[label] += 1
-            deviation = value - shifts[label]
-            sums[label] += deviation
-            sums_of_squares[label] += deviation * deviation
-
-    redo = False
-    for label in range(len(sums)):
-        count = max(counts[label], 1)
-        centered = sums_of_squares[label] - sums[label] * sums[label] / count
-        if centered * _REDO_ABOVE < sums_of_squares[label]:
-            redo = True
-        sums_of_squares[label] = centered
-
-    if redo:
+    shifts = np.zeros(sums_of_squares.shape)
+    sums = np.empty(sums_of_squares.shape)
+    for take_first in (True, False):
+        _shifted_sums(values, labels, shifts, sums, sums_of_squares, counts, take_first)
+        redo = False
         for label in range(len(sums)):
-            shifts[label] += sums[label] / max(counts[label], 1)
-            sums[label] = 0.0
-            sums_of_squares[label] = 0.0
-        for indices in np.ndindex(values.shape):
-            label = labels[indices]
-            if label < 0:
-                continue
-            value = values[indices]
-            if not np.isnan(value):
-                deviation = value - shifts[label]
-                sums[label] += deviation
-                sums_of_squares[label] += deviation * deviation
-        for label in range(len(sums)):
-            sums_of_squares[label] -= sums[label] * sums[label] / max(counts[label], 1)
+            count = max(counts[label], 1)
+            centered = sums_of_squares[label] - sums[label] * sums[label] / count
+            redo |= centered * _REDO_ABOVE < sums_of_squares[label]
+            sums_of_squares[label] = centered
+            # The group's mean, which a redo shifts by.
+            shifts[label] += sums[label] / count
+        if not redo:
+            break
 
 
 @groupndreduce.wrap(supports_bool=False, supports_ints=False, supports_ddof=True)
