@@ -15,7 +15,7 @@ from numbagg.decorators import (
     sum_result,
 )
 
-from .utils import AxisLike, FloatArrayT, NumericArray, NumericArrayT
+from .utils import AxisLike, FloatArrayT, NumericArray, NumericArrayT, zero_sum
 
 
 # Why `nancorrmatrix` & `nancovmatrix` offset each variable before accumulating:
@@ -74,7 +74,7 @@ def nancount(a: NumericArrayT, out: NumericArrayT) -> None:
 
 @ndaggregate.wrap(signature=dtype_loops(lambda T, R: (T[:], R[:]), sum_result))
 def nansum(a, out):
-    asum = out.dtype.type(0)
+    asum = zero_sum(out)
     for ai in a:
         if not np.isnan(ai):
             asum += ai

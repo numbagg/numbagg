@@ -427,6 +427,18 @@ def test_counts_sums_and_positions_past_the_values_dtype(dtype):
         assert_array_equal(result, exp, err_msg=repr(func))
 
 
+@pytest.mark.parametrize("func", [group_nanmean, group_nansum, group_nansum_of_squares])
+def test_float32_sums_of_large_groups(func):
+    # A running total in float32 reaches a size where most of each value is lost.
+    values = np.full((2, 1_000_000), 290.15, np.float32)
+    values[:, ::7] = np.nan
+    labels = np.arange(values.shape[1]) % 2
+    result = func(values, labels, axis=1)
+    assert result.dtype == np.float32
+    expected = func(values.astype(np.float64), labels, axis=1)
+    assert_allclose(result, expected, rtol=1e-6)
+
+
 @pytest.mark.parametrize(
     "dtype", ["?", "i1", "u1", "i2", "u2", "i4", "u4", "i8", "u8", "f4", "f8"]
 )

@@ -4,7 +4,7 @@ from numba.extending import overload
 from numba.np.numpy_support import as_dtype
 
 from .decorators import groupndreduce, sum_result
-from .utils import FloatArray, GenericArray, IntArray
+from .utils import FloatArray, GenericArray, IntArray, zero_sum
 
 
 def _int64_result(dtype: np.dtype) -> np.dtype:
@@ -30,7 +30,7 @@ def _empty_group_value_impl(out):
 @groupndreduce.wrap(supports_ints=False)
 def group_nanmean(values: GenericArray, labels: IntArray, out: GenericArray) -> None:
     counts = np.zeros(out.shape, dtype=np.int64)
-    out[:] = 0.0
+    sums = np.full(out.shape, zero_sum(out))
 
     for indices in np.ndindex(values.shape):
         label = labels[indices]
@@ -40,19 +40,19 @@ def group_nanmean(values: GenericArray, labels: IntArray, out: GenericArray) -> 
         value = values[indices]
         if not np.isnan(value):
             counts[label] += 1
-            out[label] += value
+            sums[label] += value
 
     for label in range(len(out)):
         count = counts[label]
         if count == 0:
             out[label] = np.nan
         else:
-            out[label] /= count
+            out[label] = sums[label] / count
 
 
 @groupndreduce.wrap(result=sum_result)
 def group_nansum(values: GenericArray, labels: IntArray, out: GenericArray) -> None:
-    out[:] = 0
+    sums = np.full(out.shape, zero_sum(out))
     for indices in np.ndindex(values.shape):
         label = labels[indices]
         if label < 0:
@@ -60,7 +60,9 @@ def group_nansum(values: GenericArray, labels: IntArray, out: GenericArray) -> N
 
         value = values[indices]
         if not np.isnan(value):
-            out[label] += value
+            sums[label] += value
+
+    out[:] = sums
 
 
 @groupndreduce.wrap(result=_int64_result)
@@ -158,13 +160,15 @@ def group_nanprod(values: GenericArray, labels: IntArray, out: GenericArray) -> 
 def group_nansum_of_squares(
     values: GenericArray, labels: IntArray, out: GenericArray
 ) -> None:
-    out[:] = 0
+    sums = np.full(out.shape, zero_sum(out))
     for indices in np.ndindex(values.shape):
         label = labels[indices]
         if label < 0:
             continue
         if not np.isnan(values[indices]):
-            out[label] += values[indices] ** 2
+            sums[label] += values[indices] ** 2
+
+    out[:] = sums
 
 
 @groupndreduce.wrap(supports_bool=False, supports_ints=False, supports_ddof=True)

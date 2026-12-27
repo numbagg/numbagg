@@ -3,7 +3,9 @@ from collections.abc import Sequence
 from typing import Any, Literal, SupportsIndex, TypeAlias, TypeVar
 
 import numpy as np
+from numba.core import types
 from numba.core.types import Type
+from numba.extending import overload
 from numpy.typing import NDArray
 
 Targets = Literal["cpu", "parallel"]
@@ -35,6 +37,20 @@ NumericArrayT = TypeVar(
 )
 
 T = TypeVar("T", bound=NumericScalar)
+
+
+def zero_sum(out):
+    """The zero to start a sum from, for a result written to `out`: a float64 for
+    floats, since a float32 running total drops the low digits of each value once it
+    is much larger than them, and otherwise a zero of `out`'s dtype."""
+    raise NotImplementedError  # only callable from numba
+
+
+@overload(zero_sum)
+def _zero_sum_impl(out):
+    if isinstance(out.dtype, types.Float):
+        return lambda out: 0.0
+    return lambda out: out.dtype.type(0)
 
 
 def normalize_axis(axis: Any) -> tuple[int, ...]:

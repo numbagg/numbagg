@@ -677,3 +677,12 @@ def test_signed_zero_ties(func, values):
         np.signbit(func(arr2d, axis=1)),
         [first_zero_negative, first_zero_negative_reversed],
     )
+
+
+def test_nansum_float32_large_array():
+    # A running total in float32 reaches a size where most of each value is lost.
+    arr = np.full((2, 1_000_000), 290.15, np.float32)
+    arr[:, ::7] = np.nan
+    result = nansum(arr, axis=1)
+    assert result.dtype == np.float32
+    assert_allclose(result, np.nansum(arr, axis=1), rtol=1e-6)
