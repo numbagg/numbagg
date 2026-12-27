@@ -140,6 +140,16 @@ def _shifted_sums(a, start, stop, count):
         if not np.isnan(ak):
             total += ak
     shift = total / count
+    # `total / count` rounds away from a mean that isn't exact in binary, which would
+    # leave a window of identical values with `sq_dev == 0` below a positive `peak`,
+    # so it would reshift on every step. Correcting the shift by its mean residual
+    # makes it exact for such a window.
+    residual = 0.0
+    for k in range(start, stop):
+        ak = np.float64(a[k])
+        if not np.isnan(ak):
+            residual += ak - shift
+    shift += residual / count
     dev_sum = sq_sum = 0.0
     for k in range(start, stop):
         ak = np.float64(a[k])
@@ -224,6 +234,16 @@ def _shifted_co_sums(a, b, start, stop, count):
             total_b += bk
     shift_a = total_a / count
     shift_b = total_b / count
+    # As in `_shifted_sums`, correct each shift by its mean residual.
+    residual_a = residual_b = 0.0
+    for k in range(start, stop):
+        ak = np.float64(a[k])
+        bk = np.float64(b[k])
+        if not (np.isnan(ak) or np.isnan(bk)):
+            residual_a += ak - shift_a
+            residual_b += bk - shift_b
+    shift_a += residual_a / count
+    shift_b += residual_b / count
     dev_sum_a = dev_sum_b = sq_sum_a = sq_sum_b = prod_sum = 0.0
     for k in range(start, stop):
         ak = np.float64(a[k])
