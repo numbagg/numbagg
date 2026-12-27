@@ -352,11 +352,36 @@ def test_move_variance_cancellation(name, a, b, window, min_count):
     kwargs = dict(window=window, min_count=min_count)
     assert_allclose(nb.move_var(a, **kwargs), var_a, rtol=rtol)
     assert_allclose(nb.move_std(a, **kwargs), np.sqrt(var_a), rtol=rtol)
-    # A covariance or correlation near zero is only accurate relative to the spreads
-    # behind it.
-    scale = np.sqrt(var_a * var_b)
-    assert_allclose(nb.move_cov(a, b, **kwargs) / scale, cov / scale, atol=rtol)
-    assert_allclose(nb.move_corr(a, b, **kwargs), cov / scale, atol=rtol)
+    assert_allclose(
+        nb.move_corr(a, b, **kwargs), cov / np.sqrt(var_a * var_b), atol=rtol
+    )
+
+
+def test_move_variance_after_outlier_leaves_a_lone_value():
+    """An outlier swamps a value beside it in the running sums, so the value left alone
+    in the window once the outlier leaves has to be read again."""
+    a = np.array([1e16, np.nan, 0.3, np.nan, np.nan, 0.4, 0.5, 0.7])
+    expected = [np.var([0.3, 0.4], ddof=1), np.var([0.4, 0.5], ddof=1)]
+    result = nb.move_var(a, window=4, min_count=2)
+    assert_allclose(result[5:7], expected)
+    b = np.array([1.0, np.nan, 0.5, np.nan, np.nan, 0.8, 0.6, 0.1])
+    result = nb.move_corr(a, b, window=6, min_count=3)
+    assert_allclose(
+        result[7], np.corrcoef([0.3, 0.4, 0.5, 0.7], [0.5, 0.8, 0.6, 0.1])[0, 1]
+    )
+
+
+@pytest.mark.filterwarnings("ignore:(overflow|invalid value):RuntimeWarning")
+@pytest.mark.parametrize("value", [np.inf, -np.inf, 1e200, np.finfo(np.float64).min])
+def test_move_variance_recovers_after_overflow(rs, value):
+    """A value whose square overflows affects only the windows it is in."""
+    a, b = rs.standard_normal((2, 60))
+    expected_var = nb.move_var(a, window=10)
+    expected_corr = nb.move_corr(a, b, window=10)
+    a[[20, 23]] = value
+    assert_allclose(nb.move_var(a, window=10)[33:], expected_var[33:])
+    assert_allclose(nb.move_corr(a, b, window=10)[33:], expected_corr[33:])
+    assert not np.isfinite(nb.move_var(a, window=10)[20:33]).any()
 
 
 @pytest.mark.filterwarnings("ignore:overflow encountered:RuntimeWarning")

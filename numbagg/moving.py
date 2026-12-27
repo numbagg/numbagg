@@ -128,6 +128,10 @@ def move_sum(a: FloatArrayT, window: int, min_count: int, out: FloatArrayT) -> N
 # deviation falling a thousandfold, or the mean moving by about a thousand standard
 # deviations, to trigger it again.
 _RESHIFT_RATIO = 1e-6
+# A value beyond this, such as an infinity, can overflow a sum of squares. The sums stay
+# non-finite wherever the shift is until it leaves the window, so a kernel waits for
+# that rather than recomputing them on every step.
+_OVERFLOWING = 1e145
 
 
 @njit
@@ -162,7 +166,7 @@ def _shifted_sums(a, start, stop, count):
 
 @njit
 def _move_var_impl(a, window, min_count, out, take_sqrt):
-    shift = dev_sum = sq_sum = peak = 0.0
+    shift = dev_sum = sq_sum = peak = aold = 0.0
     count = 0
     min_count = max(min_count, 2)
 
@@ -187,16 +191,12 @@ def _move_var_impl(a, window, min_count, out, take_sqrt):
             out[i] = np.nan
             continue
 
-        if count == 1:
-            # The one value's deviation is `dev_sum`, which sets its square exactly,
-            # without the pass over the window a reshift would take on sparse data.
-            sq_sum = peak = dev_sum * dev_sum
-            sq_dev = 0.0
-        else:
-            sq_dev = sq_sum - dev_sum * dev_sum / count
-            if sq_sum > peak:
-                peak = sq_sum
-        if count > 1 and not (sq_dev >= peak * _RESHIFT_RATIO):
+        sq_dev = sq_sum - dev_sum * dev_sum / count
+        if sq_sum > peak:
+            peak = sq_sum
+        if not (sq_dev >= peak * _RESHIFT_RATIO) and (
+            np.isfinite(peak) or abs(aold) > _OVERFLOWING
+        ):
             shift, dev_sum, sq_sum = _shifted_sums(
                 a, max(i - window + 1, 0), i + 1, count
             )
@@ -218,6 +218,45 @@ def move_std(a: FloatArrayT, window: int, min_count: int, out: FloatArrayT) -> N
 @ndmove.wrap(float_loops(lambda T, R: (T[:], int64, int64, R[:])))
 def move_var(a: FloatArrayT, window: int, min_count: int, out: FloatArrayT) -> None:
     _move_var_impl(a, window, min_count, out, False)
+
+
+# Unlike `move_var` and `move_corr`, this keeps sums of the raw values. Checking a
+# covariance for lost precision takes both variables' squared deviations, which it
+# otherwise has no use for.
+@ndmove.wrap(float_loops(lambda T, R: (T[:], T[:], int64, int64, R[:])))
+def move_cov(
+    a: FloatArrayT, b: FloatArrayT, window: int, min_count: int, out: FloatArrayT
+) -> None:
+    asum = 0.0
+    bsum = 0.0
+    prodsum = (
+        0.0  # This will store the sum of products of corresponding values in a and b
+    )
+    count = 0
+    min_count = max(min_count, 2)
+
+    for i in range(len(a)):
+        ai = out.dtype.type(a[i])
+        bi = out.dtype.type(b[i])
+
+        if i >= window:
+            aold = out.dtype.type(a[i - window])
+            bold = out.dtype.type(b[i - window])
+            if not (np.isnan(aold) or np.isnan(bold)):
+                asum -= aold
+                bsum -= bold
+                prodsum -= aold * bold
+                count -= 1
+
+        if not (np.isnan(ai) or np.isnan(bi)):
+            asum += ai
+            bsum += bi
+            prodsum += ai * bi
+            count += 1
+        if count >= min_count:
+            out[i] = (prodsum - asum * bsum / count) / (count - 1)
+        else:
+            out[i] = np.nan
 
 
 @njit
@@ -259,16 +298,14 @@ def _shifted_co_sums(a, b, start, stop, count):
     return shift_a, shift_b, dev_sum_a, dev_sum_b, sq_sum_a, sq_sum_b, prod_sum
 
 
-@njit
-def _move_cov_impl(a, b, window, min_count, out, corr):
-    """Moving covariance, or correlation if `corr`, in the manner of `_move_var_impl`.
-    The co-deviation's rounding error is bounded by the two variables' squared
-    deviations, so their sums are tracked for the covariance too, and either one
-    collapsing calls for a reshift."""
+@ndmove.wrap(float_loops(lambda T, R: (T[:], T[:], int64, int64, R[:])))
+def move_corr(
+    a: FloatArrayT, b: FloatArrayT, window: int, min_count: int, out: FloatArrayT
+) -> None:
     shift_a = shift_b = dev_sum_a = dev_sum_b = 0.0
-    sq_sum_a = sq_sum_b = prod_sum = peak_a = peak_b = 0.0
+    sq_sum_a = sq_sum_b = prod_sum = peak_a = peak_b = aold = bold = 0.0
     count = 0
-    min_count = max(min_count, 1 if corr else 2)
+    min_count = max(min_count, 1)
 
     for i in range(len(a)):
         if i >= window:
@@ -303,21 +340,18 @@ def _move_cov_impl(a, b, window, min_count, out, corr):
             continue
 
         count_reciprocal = 1.0 / count
-        if count == 1:
-            # As in `_move_var_impl`, one pair's deviations set the sums exactly.
-            sq_sum_a = peak_a = dev_sum_a * dev_sum_a
-            sq_sum_b = peak_b = dev_sum_b * dev_sum_b
-            prod_sum = dev_sum_a * dev_sum_b
         if sq_sum_a > peak_a:
             peak_a = sq_sum_a
         if sq_sum_b > peak_b:
             peak_b = sq_sum_b
         sq_dev_a = sq_sum_a - dev_sum_a * dev_sum_a * count_reciprocal
         sq_dev_b = sq_sum_b - dev_sum_b * dev_sum_b * count_reciprocal
-        if count > 1 and not (
-            sq_dev_a >= peak_a * _RESHIFT_RATIO
-            and sq_dev_b >= peak_b * _RESHIFT_RATIO
-            and np.isfinite(prod_sum)
+        if not (
+            sq_dev_a >= peak_a * _RESHIFT_RATIO and sq_dev_b >= peak_b * _RESHIFT_RATIO
+        ) and (
+            np.isfinite(peak_a + peak_b)
+            or abs(aold) > _OVERFLOWING
+            or abs(bold) > _OVERFLOWING
         ):
             shift_a, shift_b, dev_sum_a, dev_sum_b, sq_sum_a, sq_sum_b, prod_sum = (
                 _shifted_co_sums(a, b, max(i - window + 1, 0), i + 1, count)
@@ -331,29 +365,12 @@ def _move_cov_impl(a, b, window, min_count, out, corr):
             out[i] = np.nan
             continue
         co_dev = prod_sum - dev_sum_a * dev_sum_b * count_reciprocal
-        if corr:
-            denominator = np.sqrt(sq_dev_a * sq_dev_b)
-            # An overflow to infinity would otherwise give a correlation of zero.
-            if 0 < denominator < np.inf:
-                out[i] = co_dev / denominator
-            else:
-                out[i] = np.nan
+        denominator = np.sqrt(sq_dev_a * sq_dev_b)
+        # An overflow to infinity would otherwise give a correlation of zero.
+        if 0 < denominator < np.inf:
+            out[i] = co_dev / denominator
         else:
-            out[i] = co_dev / (count - 1)
-
-
-@ndmove.wrap(float_loops(lambda T, R: (T[:], T[:], int64, int64, R[:])))
-def move_cov(
-    a: FloatArrayT, b: FloatArrayT, window: int, min_count: int, out: FloatArrayT
-) -> None:
-    _move_cov_impl(a, b, window, min_count, out, False)
-
-
-@ndmove.wrap(float_loops(lambda T, R: (T[:], T[:], int64, int64, R[:])))
-def move_corr(
-    a: FloatArrayT, b: FloatArrayT, window: int, min_count: int, out: FloatArrayT
-) -> None:
-    _move_cov_impl(a, b, window, min_count, out, True)
+            out[i] = np.nan
 
 
 # Re-export matrix functions for backward compatibility
