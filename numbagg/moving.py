@@ -1,5 +1,5 @@
 import numpy as np
-from numba import int64
+from numba import int64, njit
 
 from .decorators import float_loops, ndmove
 from .utils import FloatArrayT
@@ -112,149 +112,228 @@ def move_sum(a: FloatArrayT, window: int, min_count: int, out: FloatArrayT) -> N
 #         out[i] = count if count >= min_count else np.nan
 
 
-@ndmove.wrap(float_loops(lambda T, R: (T[:], int64, int64, R[:])))
-def move_std(a: FloatArrayT, window: int, min_count: int, out: FloatArrayT) -> None:
-    asum = 0.0
-    asum_sq = 0.0
+# The variance kernels keep running sums of each value's deviation from a shift, and of
+# the squared deviations, and compute the sum of squared deviations from the mean as
+# `sum_sq - sum**2 / count`. Rounding leaves that difference with an absolute error of
+# about `eps` times the largest `sum_sq` it has held. That error dominates once the
+# difference falls far below that peak: on values far from the shift, or after an
+# outlier or a level change leaves the window. Without a check, the error would persist
+# for the rest of the series.
+#
+# So when the difference falls below `_RESHIFT_RATIO` of the peak, or isn't a
+# non-negative number, the kernel moves the shift to the mean of the values in the
+# window and recomputes the sums from those values. That bounds the relative error near
+# `eps / _RESHIFT_RATIO` and uses only values inside the window. Data whose mean is far
+# from zero triggers it once, on the first values; after that it takes the standard
+# deviation falling a thousandfold, or the mean moving by about a thousand standard
+# deviations, to trigger it again.
+_RESHIFT_RATIO = 1e-6
+
+
+@njit
+def _shifted_sums(a, start, stop, count):
+    """The mean of the `count` non-NaN values in `a[start:stop]`, as a shift, and the
+    sums of those values' deviations from it and of their squares."""
+    total = 0.0
+    for k in range(start, stop):
+        ak = np.float64(a[k])
+        if not np.isnan(ak):
+            total += ak
+    shift = total / count
+    dev_sum = sq_sum = 0.0
+    for k in range(start, stop):
+        ak = np.float64(a[k])
+        if not np.isnan(ak):
+            dev = ak - shift
+            dev_sum += dev
+            sq_sum += dev * dev
+    return shift, dev_sum, sq_sum
+
+
+@njit
+def _move_var_impl(a, window, min_count, out, take_sqrt):
+    shift = dev_sum = sq_sum = peak = 0.0
     count = 0
     min_count = max(min_count, 2)
 
     for i in range(len(a)):
-        ai = out.dtype.type(a[i])
-
         if i >= window:
-            aold = out.dtype.type(a[i - window])
+            aold = np.float64(a[i - window])
             if not np.isnan(aold):
-                asum -= aold
-                asum_sq -= aold * aold
+                dev = aold - shift
+                dev_sum -= dev
+                sq_sum -= dev * dev
                 count -= 1
 
+        ai = np.float64(a[i])
         if not np.isnan(ai):
-            asum += ai
-            asum_sq += ai * ai
+            dev = ai - shift
+            dev_sum += dev
+            sq_sum += dev * dev
             count += 1
 
+        if count == 0:
+            shift = dev_sum = sq_sum = peak = 0.0
+            out[i] = np.nan
+            continue
+
+        if count == 1:
+            # The one value's deviation is `dev_sum`, which sets its square exactly,
+            # without the pass over the window a reshift would take on sparse data.
+            sq_sum = peak = dev_sum * dev_sum
+            sq_dev = 0.0
+        else:
+            sq_dev = sq_sum - dev_sum * dev_sum / count
+            if sq_sum > peak:
+                peak = sq_sum
+        if count > 1 and not (sq_dev >= peak * _RESHIFT_RATIO):
+            shift, dev_sum, sq_sum = _shifted_sums(
+                a, max(i - window + 1, 0), i + 1, count
+            )
+            peak = sq_sum
+            sq_dev = sq_sum - dev_sum * dev_sum / count
+
         if count >= min_count:
-            variance = (asum_sq - asum**2 / count) / (count - 1)
-            out[i] = np.sqrt(variance)
+            variance = sq_dev / (count - 1)
+            out[i] = np.sqrt(variance) if take_sqrt else variance
         else:
             out[i] = np.nan
+
+
+@ndmove.wrap(float_loops(lambda T, R: (T[:], int64, int64, R[:])))
+def move_std(a: FloatArrayT, window: int, min_count: int, out: FloatArrayT) -> None:
+    _move_var_impl(a, window, min_count, out, True)
 
 
 @ndmove.wrap(float_loops(lambda T, R: (T[:], int64, int64, R[:])))
 def move_var(a: FloatArrayT, window: int, min_count: int, out: FloatArrayT) -> None:
-    asum = 0.0
-    asum_sq = 0.0
+    _move_var_impl(a, window, min_count, out, False)
+
+
+@njit
+def _shifted_co_sums(a, b, start, stop, count):
+    """`_shifted_sums` for both variables over the `count` pairs in `a[start:stop]`,
+    `b[start:stop]` where neither is NaN, with the sum of the products of their
+    deviations."""
+    total_a = total_b = 0.0
+    for k in range(start, stop):
+        ak = np.float64(a[k])
+        bk = np.float64(b[k])
+        if not (np.isnan(ak) or np.isnan(bk)):
+            total_a += ak
+            total_b += bk
+    shift_a = total_a / count
+    shift_b = total_b / count
+    dev_sum_a = dev_sum_b = sq_sum_a = sq_sum_b = prod_sum = 0.0
+    for k in range(start, stop):
+        ak = np.float64(a[k])
+        bk = np.float64(b[k])
+        if not (np.isnan(ak) or np.isnan(bk)):
+            dev_a = ak - shift_a
+            dev_b = bk - shift_b
+            dev_sum_a += dev_a
+            dev_sum_b += dev_b
+            sq_sum_a += dev_a * dev_a
+            sq_sum_b += dev_b * dev_b
+            prod_sum += dev_a * dev_b
+    return shift_a, shift_b, dev_sum_a, dev_sum_b, sq_sum_a, sq_sum_b, prod_sum
+
+
+@njit
+def _move_cov_impl(a, b, window, min_count, out, corr):
+    """Moving covariance, or correlation if `corr`, in the manner of `_move_var_impl`.
+    The co-deviation's rounding error is bounded by the two variables' squared
+    deviations, so their sums are tracked for the covariance too, and either one
+    collapsing calls for a reshift."""
+    shift_a = shift_b = dev_sum_a = dev_sum_b = 0.0
+    sq_sum_a = sq_sum_b = prod_sum = peak_a = peak_b = 0.0
     count = 0
-    min_count = max(min_count, 2)
+    min_count = max(min_count, 1 if corr else 2)
 
     for i in range(len(a)):
-        ai = out.dtype.type(a[i])
-
         if i >= window:
-            aold = out.dtype.type(a[i - window])
-            if not np.isnan(aold):
-                asum -= aold
-                asum_sq -= aold * aold
+            aold = np.float64(a[i - window])
+            bold = np.float64(b[i - window])
+            if not (np.isnan(aold) or np.isnan(bold)):
+                dev_a = aold - shift_a
+                dev_b = bold - shift_b
+                dev_sum_a -= dev_a
+                dev_sum_b -= dev_b
+                sq_sum_a -= dev_a * dev_a
+                sq_sum_b -= dev_b * dev_b
+                prod_sum -= dev_a * dev_b
                 count -= 1
 
-        if not np.isnan(ai):
-            asum += ai
-            asum_sq += ai * ai
+        ai = np.float64(a[i])
+        bi = np.float64(b[i])
+        if not (np.isnan(ai) or np.isnan(bi)):
+            dev_a = ai - shift_a
+            dev_b = bi - shift_b
+            dev_sum_a += dev_a
+            dev_sum_b += dev_b
+            sq_sum_a += dev_a * dev_a
+            sq_sum_b += dev_b * dev_b
+            prod_sum += dev_a * dev_b
             count += 1
 
-        if count >= min_count:
-            out[i] = (asum_sq - asum**2 / count) / (count - 1)
-        else:
+        if count == 0:
+            shift_a = shift_b = dev_sum_a = dev_sum_b = 0.0
+            sq_sum_a = sq_sum_b = prod_sum = peak_a = peak_b = 0.0
             out[i] = np.nan
+            continue
+
+        count_reciprocal = 1.0 / count
+        if count == 1:
+            # As in `_move_var_impl`, one pair's deviations set the sums exactly.
+            sq_sum_a = peak_a = dev_sum_a * dev_sum_a
+            sq_sum_b = peak_b = dev_sum_b * dev_sum_b
+            prod_sum = dev_sum_a * dev_sum_b
+        if sq_sum_a > peak_a:
+            peak_a = sq_sum_a
+        if sq_sum_b > peak_b:
+            peak_b = sq_sum_b
+        sq_dev_a = sq_sum_a - dev_sum_a * dev_sum_a * count_reciprocal
+        sq_dev_b = sq_sum_b - dev_sum_b * dev_sum_b * count_reciprocal
+        if count > 1 and not (
+            sq_dev_a >= peak_a * _RESHIFT_RATIO
+            and sq_dev_b >= peak_b * _RESHIFT_RATIO
+            and np.isfinite(prod_sum)
+        ):
+            shift_a, shift_b, dev_sum_a, dev_sum_b, sq_sum_a, sq_sum_b, prod_sum = (
+                _shifted_co_sums(a, b, max(i - window + 1, 0), i + 1, count)
+            )
+            peak_a = sq_sum_a
+            peak_b = sq_sum_b
+            sq_dev_a = sq_sum_a - dev_sum_a * dev_sum_a * count_reciprocal
+            sq_dev_b = sq_sum_b - dev_sum_b * dev_sum_b * count_reciprocal
+
+        if count < min_count:
+            out[i] = np.nan
+            continue
+        co_dev = prod_sum - dev_sum_a * dev_sum_b * count_reciprocal
+        if corr:
+            denominator = np.sqrt(sq_dev_a * sq_dev_b)
+            # An overflow to infinity would otherwise give a correlation of zero.
+            if 0 < denominator < np.inf:
+                out[i] = co_dev / denominator
+            else:
+                out[i] = np.nan
+        else:
+            out[i] = co_dev / (count - 1)
 
 
 @ndmove.wrap(float_loops(lambda T, R: (T[:], T[:], int64, int64, R[:])))
 def move_cov(
     a: FloatArrayT, b: FloatArrayT, window: int, min_count: int, out: FloatArrayT
 ) -> None:
-    asum = 0.0
-    bsum = 0.0
-    prodsum = (
-        0.0  # This will store the sum of products of corresponding values in a and b
-    )
-    count = 0
-    min_count = max(min_count, 2)
-
-    for i in range(len(a)):
-        ai = out.dtype.type(a[i])
-        bi = out.dtype.type(b[i])
-
-        if i >= window:
-            aold = out.dtype.type(a[i - window])
-            bold = out.dtype.type(b[i - window])
-            if not (np.isnan(aold) or np.isnan(bold)):
-                asum -= aold
-                bsum -= bold
-                prodsum -= aold * bold
-                count -= 1
-
-        if not (np.isnan(ai) or np.isnan(bi)):
-            asum += ai
-            bsum += bi
-            prodsum += ai * bi
-            count += 1
-        if count >= min_count:
-            out[i] = (prodsum - asum * bsum / count) / (count - 1)
-        else:
-            out[i] = np.nan
+    _move_cov_impl(a, b, window, min_count, out, False)
 
 
 @ndmove.wrap(float_loops(lambda T, R: (T[:], T[:], int64, int64, R[:])))
 def move_corr(
     a: FloatArrayT, b: FloatArrayT, window: int, min_count: int, out: FloatArrayT
 ) -> None:
-    asum = 0.0
-    bsum = 0.0
-    prodsum = 0.0
-    asum_sq = 0.0
-    bsum_sq = 0.0
-    count = 0
-
-    min_count = max(min_count, 1)
-
-    for i in range(len(a)):
-        ai = out.dtype.type(a[i])
-        bi = out.dtype.type(b[i])
-
-        if i >= window:
-            aold = out.dtype.type(a[i - window])
-            bold = out.dtype.type(b[i - window])
-            if not (np.isnan(aold) or np.isnan(bold)):
-                asum -= aold
-                bsum -= bold
-                prodsum -= aold * bold
-                asum_sq -= aold * aold
-                bsum_sq -= bold * bold
-                count -= 1
-
-        if not (np.isnan(ai) or np.isnan(bi)):
-            asum += ai
-            bsum += bi
-            prodsum += ai * bi
-            asum_sq += ai * ai
-            bsum_sq += bi * bi
-            count += 1
-        if count >= min_count:
-            count_reciprocal = 1.0 / count
-            avg_a = asum * count_reciprocal
-            avg_b = bsum * count_reciprocal
-            var_a = asum_sq * count_reciprocal - avg_a**2
-            var_b = bsum_sq * count_reciprocal - avg_b**2
-            cov_ab = prodsum * count_reciprocal - avg_a * avg_b
-            var_a_var_b = var_a * var_b
-            if var_a_var_b > 0:
-                out[i] = cov_ab / np.sqrt(var_a_var_b)
-            else:
-                out[i] = np.nan
-
-        else:
-            out[i] = np.nan
+    _move_cov_impl(a, b, window, min_count, out, True)
 
 
 # Re-export matrix functions for backward compatibility
