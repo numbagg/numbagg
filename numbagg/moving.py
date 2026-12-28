@@ -127,6 +127,11 @@ def move_sum(a: FloatArrayT, window: int, min_count: int, out: FloatArrayT) -> N
 # from zero triggers it once, on the first values; after that it takes the standard
 # deviation falling a thousandfold, or the mean moving by about a thousand standard
 # deviations, to trigger it again.
+#
+# Most rows never need a shift, so `move_var`, `move_std` and `move_corr` start on raw
+# sums, checking each step the same way against the largest raw sum of squares so far.
+# The first step that fails hands the rest of the row to the shifted kernel, with sums
+# recomputed from that step's window, and the row never comes back.
 _RESHIFT_RATIO = 1e-6
 # A value beyond this, such as an infinity, can overflow a sum of squares. The sums stay
 # non-finite wherever the shift is until it leaves the window, so a kernel waits for
@@ -165,12 +170,13 @@ def _shifted_sums(a, start, stop, count):
 
 
 @njit
-def _move_var_impl(a, window, min_count, out, take_sqrt):
-    shift = dev_sum = sq_sum = peak = aold = 0.0
-    count = 0
-    min_count = max(min_count, 2)
-
-    for i in range(len(a)):
+def _move_var_careful(
+    a, window, min_count, out, take_sqrt, start, shift, dev_sum, sq_sum, count
+):
+    """`move_var` from step `start` on, reshifting wherever the sums need it."""
+    peak = sq_sum
+    aold = 0.0
+    for i in range(start, len(a)):
         if i >= window:
             aold = np.float64(a[i - window])
             if not np.isnan(aold):
@@ -204,6 +210,56 @@ def _move_var_impl(a, window, min_count, out, take_sqrt):
             sq_dev = sq_sum - dev_sum * dev_sum / count
 
         if count >= min_count:
+            variance = sq_dev / (count - 1)
+            out[i] = np.sqrt(variance) if take_sqrt else variance
+        else:
+            out[i] = np.nan
+
+
+@njit
+def _move_var_impl(a, window, min_count, out, take_sqrt):
+    min_count = max(min_count, 2)
+    asum = 0.0
+    asum_sq = 0.0
+    peak = 0.0
+    count = 0
+    # Raw sums, in float64, until a step fails the check.
+    for i in range(len(a)):
+        ai = np.float64(a[i])
+
+        if i >= window:
+            aold = np.float64(a[i - window])
+            if not np.isnan(aold):
+                asum -= aold
+                asum_sq -= aold * aold
+                count -= 1
+
+        if not np.isnan(ai):
+            asum += ai
+            asum_sq += ai * ai
+            count += 1
+
+        peak = max(peak, asum_sq)
+        if count >= min_count:
+            sq_dev = asum_sq - asum * asum / count
+            if not (sq_dev >= peak * _RESHIFT_RATIO):
+                start = max(i - window + 1, 0)
+                shift, dev_sum, sq_sum = _shifted_sums(a, start, i + 1, count)
+                variance = (sq_sum - dev_sum * dev_sum / count) / (count - 1)
+                out[i] = np.sqrt(variance) if take_sqrt else variance
+                _move_var_careful(
+                    a,
+                    window,
+                    min_count,
+                    out,
+                    take_sqrt,
+                    i + 1,
+                    shift,
+                    dev_sum,
+                    sq_sum,
+                    count,
+                )
+                return
             variance = sq_dev / (count - 1)
             out[i] = np.sqrt(variance) if take_sqrt else variance
         else:
@@ -298,16 +354,14 @@ def _shifted_co_sums(a, b, start, stop, count):
     return shift_a, shift_b, dev_sum_a, dev_sum_b, sq_sum_a, sq_sum_b, prod_sum
 
 
-@ndmove.wrap(float_loops(lambda T, R: (T[:], T[:], int64, int64, R[:])))
-def move_corr(
-    a: FloatArrayT, b: FloatArrayT, window: int, min_count: int, out: FloatArrayT
-) -> None:
-    shift_a = shift_b = dev_sum_a = dev_sum_b = 0.0
-    sq_sum_a = sq_sum_b = prod_sum = peak_a = peak_b = aold = bold = 0.0
-    count = 0
-    min_count = max(min_count, 1)
-
-    for i in range(len(a)):
+@njit
+def _move_corr_careful(a, b, window, min_count, out, start, state, count):
+    """`move_corr` from step `start` on, reshifting wherever the sums need it."""
+    shift_a, shift_b, dev_sum_a, dev_sum_b, sq_sum_a, sq_sum_b, prod_sum = state
+    peak_a = sq_sum_a
+    peak_b = sq_sum_b
+    aold = bold = 0.0
+    for i in range(start, len(a)):
         if i >= window:
             aold = np.float64(a[i - window])
             bold = np.float64(b[i - window])
@@ -369,6 +423,77 @@ def move_corr(
         # An overflow to infinity would otherwise give a correlation of zero.
         if 0 < denominator < np.inf:
             out[i] = co_dev / denominator
+        else:
+            out[i] = np.nan
+
+
+@njit
+def _corr_from_sums(state, count):
+    _, _, dev_sum_a, dev_sum_b, sq_sum_a, sq_sum_b, prod_sum = state
+    count_reciprocal = 1.0 / count
+    sq_dev_a = sq_sum_a - dev_sum_a * dev_sum_a * count_reciprocal
+    sq_dev_b = sq_sum_b - dev_sum_b * dev_sum_b * count_reciprocal
+    co_dev = prod_sum - dev_sum_a * dev_sum_b * count_reciprocal
+    denominator = np.sqrt(sq_dev_a * sq_dev_b)
+    if 0 < denominator < np.inf:
+        return co_dev / denominator
+    return np.nan
+
+
+@ndmove.wrap(float_loops(lambda T, R: (T[:], T[:], int64, int64, R[:])))
+def move_corr(
+    a: FloatArrayT, b: FloatArrayT, window: int, min_count: int, out: FloatArrayT
+) -> None:
+    # A single pair has no correlation, which `max(min_count, 1)` would also give.
+    min_count = max(min_count, 2)
+    asum = bsum = prodsum = asum_sq = bsum_sq = peak_a = peak_b = 0.0
+    count = 0
+    # Raw sums, in float64, until a step fails the check.
+    for i in range(len(a)):
+        ai = np.float64(a[i])
+        bi = np.float64(b[i])
+
+        if i >= window:
+            aold = np.float64(a[i - window])
+            bold = np.float64(b[i - window])
+            if not (np.isnan(aold) or np.isnan(bold)):
+                asum -= aold
+                bsum -= bold
+                prodsum -= aold * bold
+                asum_sq -= aold * aold
+                bsum_sq -= bold * bold
+                count -= 1
+
+        if not (np.isnan(ai) or np.isnan(bi)):
+            asum += ai
+            bsum += bi
+            prodsum += ai * bi
+            asum_sq += ai * ai
+            bsum_sq += bi * bi
+            count += 1
+
+        peak_a = max(peak_a, asum_sq)
+        peak_b = max(peak_b, bsum_sq)
+        if count >= min_count:
+            count_reciprocal = 1.0 / count
+            avg_a = asum * count_reciprocal
+            avg_b = bsum * count_reciprocal
+            sq_dev_a = asum_sq - asum * avg_a
+            sq_dev_b = bsum_sq - bsum * avg_b
+            if not (
+                sq_dev_a >= peak_a * _RESHIFT_RATIO
+                and sq_dev_b >= peak_b * _RESHIFT_RATIO
+            ):
+                state = _shifted_co_sums(a, b, max(i - window + 1, 0), i + 1, count)
+                out[i] = _corr_from_sums(state, count)
+                _move_corr_careful(a, b, window, min_count, out, i + 1, state, count)
+                return
+            sq_devs = sq_dev_a * sq_dev_b
+            # An overflow to infinity would otherwise give a correlation of zero.
+            if 0 < sq_devs < np.inf:
+                out[i] = (prodsum - asum * avg_b) / np.sqrt(sq_devs)
+            else:
+                out[i] = np.nan
         else:
             out[i] = np.nan
 

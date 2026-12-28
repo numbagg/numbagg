@@ -357,6 +357,45 @@ def test_move_variance_cancellation(name, a, b, window, min_count):
     )
 
 
+@pytest.mark.parametrize("window,min_count", [(20, 20), (20, 3)])
+@pytest.mark.parametrize("where", ["start", "middle", "end"])
+def test_move_variance_hands_over_anywhere_in_a_row(rs, where, window, min_count):
+    """The kernels run on raw sums until a step loses precision, and hand the rest of
+    the row to the shifted sums from that step. The step can be anywhere in a row."""
+    n = 200
+    a, noise = rs.standard_normal((2, n))
+    # An outlier fails the check on the step it leaves the window.
+    if where == "start":
+        a += 1.75e9
+    elif where == "middle":
+        a[n // 2] = 1e9
+    else:
+        a[n - 1 - window] = 1e9
+    b = a * 0.5 + noise
+    var_a, var_b, cov = _two_pass_moments(a, b, window, min_count)
+    kwargs = dict(window=window, min_count=min_count)
+    assert_allclose(nb.move_var(a, **kwargs), var_a, rtol=1e-9)
+    assert_allclose(nb.move_std(a, **kwargs), np.sqrt(var_a), rtol=1e-9)
+    assert_allclose(
+        nb.move_corr(a, b, **kwargs), cov / np.sqrt(var_a * var_b), atol=1e-9
+    )
+
+
+@pytest.mark.filterwarnings("ignore:invalid value:RuntimeWarning")
+def test_move_variance_recovers_after_inf_beside_nan(rs):
+    """An infinity followed by a NaN hands over to the shifted sums, which have to
+    recover once the infinity leaves."""
+    a, b = rs.standard_normal((2, 60))
+    expected_var = nb.move_var(a, window=5)
+    expected_corr = nb.move_corr(a, b, window=5)
+    a[20] = np.inf
+    a[21] = np.nan
+    assert_allclose(nb.move_var(a, window=5)[26:], expected_var[26:])
+    assert_allclose(nb.move_std(a, window=5)[26:], np.sqrt(expected_var[26:]))
+    assert_allclose(nb.move_corr(a, b, window=5)[26:], expected_corr[26:])
+    assert np.isnan(nb.move_var(a, window=5)[20:26]).all()
+
+
 def test_move_variance_after_outlier_leaves_a_lone_value():
     """An outlier swamps a value beside it in the running sums, so the value left alone
     in the window once the outlier leaves has to be read again."""
