@@ -19,8 +19,11 @@ from numbagg import (
     anynan,
     bfill,
     ffill,
+    move_corrmatrix,
+    move_mean,
     nanargmax,
     nanargmin,
+    nancorrmatrix,
     nancount,
     nanmax,
     nanmean,
@@ -49,6 +52,96 @@ def test_fractional_ddof(func, reference, ddof, dtype):
     expected = reference(a, axis=1, ddof=ddof)
     assert result.dtype == expected.dtype
     assert_allclose(result, expected, rtol=1e-6)
+
+
+@pytest.mark.parametrize(
+    "func, reference",
+    [
+        (nansum, np.nansum),
+        (nanmean, np.nanmean),
+        (partial(nanvar, ddof=0), partial(np.nanvar, ddof=0)),
+        (partial(nanstd, ddof=0), partial(np.nanstd, ddof=0)),
+        (nanmax, np.nanmax),
+        (nanmin, np.nanmin),
+        (nanmedian, np.nanmedian),
+        (partial(nanquantile, quantiles=0.25), partial(np.nanquantile, q=0.25)),
+    ],
+    ids=lambda f: getattr(f, "__name__", None) or f.func.__name__,
+)
+@pytest.mark.parametrize("axis", [None, 0, 1, (0, 1)])
+def test_aggregation_accepts_list(func, reference, axis, request):
+    # numpy's counterparts accept a list. Before #996 these raised `TypeError` or
+    # `AttributeError`, depending on the decorator and the axis.
+    quantile = func is nanmedian or getattr(func, "func", None) is nanquantile
+    if quantile and axis in (None, (0, 1)):
+        request.applymarker(
+            pytest.mark.xfail(
+                strict=True,
+                reason="https://github.com/numbagg/numbagg/issues/999: 0-d array "
+                "rather than numpy's scalar",
+            )
+        )
+    data = [[1.0, np.nan, 3.0], [4.0, 5.0, 6.5]]
+    result = func(data, axis=axis)
+    expected = reference(data, axis=axis)
+    assert type(result) is type(expected)
+    assert np.shape(result) == np.shape(expected)
+    assert np.asarray(result).dtype == np.asarray(expected).dtype
+    assert_allclose(result, expected)
+
+
+@pytest.mark.parametrize(
+    "func, reference", [(nanargmax, np.nanargmax), (nanargmin, np.nanargmin)]
+)
+@pytest.mark.parametrize("axis", [None, 0, 1])
+def test_argreduction_accepts_list(func, reference, axis):
+    data = [[1.0, np.nan, 3.0], [4.0, 5.0, 0.5]]
+    result = func(data, axis=axis)
+    expected = reference(data, axis=axis)
+    assert type(result) is type(expected)
+    assert np.asarray(result).dtype == np.asarray(expected).dtype
+    assert_array_equal(result, expected)
+
+
+@pytest.mark.parametrize(
+    "func",
+    [
+        nancount,
+        anynan,
+        allnan,
+        partial(move_mean, window=2),
+        partial(move_exp_nanmean, alpha=0.5),
+        ffill,
+        bfill,
+        nancorrmatrix,
+        partial(move_corrmatrix, window=2),
+    ],
+    ids=lambda f: getattr(f, "__name__", None) or f.func.__name__,
+)
+def test_accepts_list_like_array(func):
+    # Functions without a direct numpy counterpart accept a list too, as the same
+    # values in an array.
+    data = [[1.0, np.nan, 3.0], [4.0, 5.0, 6.5]]
+    expected = func(np.array(data))
+    result = func(data)
+    assert type(result) is type(expected)
+    assert np.asarray(result).dtype == np.asarray(expected).dtype
+    assert_array_equal(result, expected)
+
+
+@pytest.mark.parametrize(
+    "func",
+    [partial(move_mean, window=2), partial(move_exp_nanmean, alpha=0.5), ffill, bfill],
+    ids=lambda f: getattr(f, "__name__", None) or f.func.__name__,
+)
+def test_series_keeps_its_type(func):
+    # Converting list input with `np.asarray` leaves a pandas object alone, so a
+    # function that returned one for it still does.
+    pd = pytest.importorskip("pandas")
+    series = pd.Series([1.0, np.nan, 3.0, 4.0])
+    result = func(series)
+    assert isinstance(result, pd.Series)
+    assert_array_equal(result.to_numpy(), func(series.to_numpy()))
 
 
 @pytest.mark.parametrize("func", [ffill, bfill])

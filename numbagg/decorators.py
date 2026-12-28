@@ -100,6 +100,28 @@ def _operand_type(operand: Any) -> np.dtype | type | None:
     return dtype if isinstance(dtype, np.dtype) else None
 
 
+def _as_array(operand: Any) -> Any:
+    """`operand` as an array, for a data operand of a decorator's `__call__`.
+
+    An object numpy dispatches ufuncs to, such as a pandas or xarray object, passes
+    through unchanged, since the gufunc already handles it and returns its type. Any
+    other array-like, such as a list, gets `np.asarray`, as numpy's own functions do.
+    """
+    # Every call runs this, so arrays, the common case, come first.
+    if type(operand) is np.ndarray or hasattr(type(operand), "__array_ufunc__"):
+        return operand
+    return np.asarray(operand)
+
+
+def _as_arrays(operands: tuple) -> tuple:
+    """`_as_array` on each of `operands`, returning them as they are when all are
+    arrays, the common case, since every call of a moving function runs this."""
+    for operand in operands:
+        if type(operand) is not np.ndarray:
+            return tuple(map(_as_array, operands))
+    return operands
+
+
 def dtype_loops(
     loop: Callable[[Type, Type], Any],
     result: Callable[[np.dtype], np.dtype] = lambda dtype: dtype,
@@ -347,6 +369,12 @@ class ndaggregate(NumbaBaseSimple):
         ddof: float = 1,
         axis: AxisLike | None = None,
     ):
+        # numpy's `nansum` and the like accept any array-like, and so do these. An
+        # ndarray subclass passes through, as it did when only arrays were accepted.
+        arrays = tuple(
+            a if isinstance(a, np.ndarray) else np.asarray(a) for a in arrays
+        )
+
         if axis is None:
             axis = tuple(range(arrays[0].ndim))
         else:
@@ -354,11 +382,6 @@ class ndaggregate(NumbaBaseSimple):
 
         # Optimize axis order based on memory layout for better performance
         axis = self._optimize_axis_order(arrays[0], axis)
-
-        if not all(isinstance(a, np.ndarray) for a in arrays):
-            raise TypeError(
-                f"All positional arguments to {self} must be arrays: {arrays}"
-            )
 
         arrays = tuple(move_axes(a, axis) for a in arrays)
 
@@ -413,6 +436,7 @@ class ndmove(NumbaBaseSimple):
         **kwargs,
     ) -> FloatArray:
         min_count = _normalize_min_count(window, min_count)
+        arr = _as_arrays(arr)
 
         # If an empty axis is passed, there's no window to move along, so we return
         # the original array.
@@ -466,6 +490,7 @@ class ndmoveexp(NumbaBaseSimple):
         axis: AxisLike = -1,
         **kwargs,
     ) -> FloatArray:
+        arr = _as_arrays(arr)
         # If an empty axis is passed, there's no window to move along, so we return
         # the original array.
         # Ref https://github.com/pydata/xarray/pull/5178/files#r616168398
@@ -487,8 +512,7 @@ class ndmoveexp(NumbaBaseSimple):
         # float, `np.full(n, 0.2)` and `np.float64(0.5)` all are — selects the
         # float64 loop and returns float64 even for float32 input, unlike every
         # non-exponential moving function. Materialize both in the dtype of the
-        # result the input arrays select. Reading the arrays' dtypes rather than
-        # promoting the arrays keeps a non-array input failing on `arr` itself.
+        # result the input arrays select.
         # `np.asarray` rather than `float` on `min_weight` because it's the cast we
         # need and nothing more: `min_weight` has no core dimension, so an array of it
         # broadcasts over the leading dimensions, and `float` would newly reject that.
@@ -536,6 +560,7 @@ class ndfill(NumbaBase):
         **kwargs,
     ) -> NumericArrayT:
         """Call the dynamically compiled function."""
+        arr = _as_array(arr)
         # Filling runs along a single axis, in any spelling `normalize_axis` accepts.
         axis_tuple = normalize_axis(axis)
         if len(axis_tuple) != 1:
@@ -772,6 +797,8 @@ class ndmatrix(NumbaBaseLayout):
         a: np.ndarray,
         **kwargs,
     ):
+        if not isinstance(a, np.ndarray):
+            a = np.asarray(a)
         # Require at least 2D input
         if a.ndim < 2:
             func_name = getattr(self.func, "__name__", "<unknown>")
@@ -878,6 +905,8 @@ class ndquantile(NumbaBaseLayout):
         # `_is_weak_quantile`). This follows numpy for float32 and float16 input,
         # returning float32 where numpy keeps either, as the other float-valued
         # functions do, but keeps the quantile itself in float64.
+        if not isinstance(a, np.ndarray):
+            a = np.asarray(a)
         weak = _is_weak_quantile(quantiles)
         quantiles = np.asarray(quantiles)
         float32_result = (
@@ -1077,6 +1106,7 @@ class ndreduce(NumbaBase):
         else:
             warn = "warn"
 
+        arr = _as_array(arr)
         with np.errstate(invalid=warn):
             if axis is None:
                 core_ndim = arr.ndim
