@@ -895,7 +895,7 @@ class ndquantile(NumbaBaseLayout):
         quantiles: float | Iterable[float],
         axis: AxisLike | None = None,
         **kwargs,
-    ) -> np.ndarray:
+    ) -> Any:
         # For float input numpy keeps the input's dtype unless the quantiles are
         # floats wider than it: a Python-scalar quantile takes the input's dtype, so
         # the median of a float32 array is float32, an integer or bool quantile array
@@ -954,7 +954,7 @@ class ndquantile(NumbaBaseLayout):
             and a.shape[-1]
             and not kwargs
         ):
-            return self._take_extremes(a, quantiles, quantile_shape)
+            return _unwrap_0d(self._take_extremes(a, quantiles, quantile_shape), kwargs)
 
         # - 1st array is our input; we've moved the axes to the final axis.
         # - 2nd is the quantiles array, and is always only a single axis.
@@ -984,7 +984,7 @@ class ndquantile(NumbaBaseLayout):
         if len(quantile_shape) != 1:
             result = result.reshape(quantile_shape + result.shape[1:])
 
-        return result
+        return _unwrap_0d(result, kwargs)
 
     @staticmethod
     def _take_extremes(
@@ -1003,6 +1003,15 @@ class ndquantile(NumbaBaseLayout):
         if len(quantile_shape) != 1:
             result = result.reshape(quantile_shape + result.shape[1:])
         return result
+
+
+def _unwrap_0d(result: np.ndarray, kwargs: dict[str, Any]) -> Any:
+    # A scalar quantile over every axis gives a 0-d result. `np.nanquantile` and
+    # `np.nanmedian` return that as a numpy scalar, as numbagg's other aggregations
+    # do. A result written to `out` stays an array, a view of `out`.
+    if result.ndim == 0 and kwargs.get("out") is None:
+        return result[()]
+    return result
 
 
 class ndreduce(NumbaBase):

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Any
+
 import numpy as np
 from numba import bool_, float32, float64, int64, njit
 from numpy.typing import NDArray
@@ -358,7 +360,7 @@ def _nanmedian(
     out[0] = np.nanmedian(a)
 
 
-def nanmedian(a: np.ndarray, *, axis: AxisLike | None = None, **kwargs) -> np.ndarray:
+def nanmedian(a: np.ndarray, *, axis: AxisLike | None = None, **kwargs) -> Any:
     return _nanmedian(a, quantiles=0.5, axis=axis, **kwargs)
 
 
