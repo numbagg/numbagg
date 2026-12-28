@@ -357,31 +357,6 @@ def test_move_variance_cancellation(name, a, b, window, min_count):
     )
 
 
-@pytest.mark.parametrize("func", [nb.move_var, nb.move_std, nb.move_corr])
-def test_move_variance_same_wherever_an_outlier_falls(rs, func):
-    """The kernels test their sums a block of steps at a time, so an outlier and a NaN
-    have to be handled at every position in a block."""
-    window, n = 5, 120
-    base, b = rs.standard_normal((2, n))
-    args = (b,) if func is nb.move_corr else ()
-    for i in range(window, n - 2 * window):
-        a = base.copy()
-        a[i] = 1e12
-        a[i + 2] = np.nan
-        result = func(a, *args, window=window, min_count=2)
-        # Each window computed alone, so that nothing carries over between them.
-        expected = [
-            func(
-                a[k - window + 1 : k + 1],
-                *(x[k - window + 1 : k + 1] for x in args),
-                window=window,
-                min_count=2,
-            )[-1]
-            for k in range(window - 1, n)
-        ]
-        assert_allclose(result[window - 1 :], expected, rtol=1e-9, atol=1e-9)
-
-
 def test_move_variance_after_outlier_leaves_a_lone_value():
     """An outlier swamps a value beside it in the running sums, so the value left alone
     in the window once the outlier leaves has to be read again."""
