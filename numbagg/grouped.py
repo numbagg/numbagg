@@ -168,49 +168,51 @@ def group_nansum_of_squares(
             out[label] += values[indices] ** 2
 
 
-# Redo a group about its mean when its shifted sum of squares exceeds the centered
-# value by more than this factor, i.e. when the subtraction cancelled ~10 bits.
-_REDO_ABOVE = 1024.0
+# When `sum(x^2) - sum(x)^2 / n` is below this fraction of `sum(x^2)`, the subtraction
+# has cancelled too many digits, and the group needs a second pass.
+_MIN_VARIANCE_RATIO = 1e-6
 
 
 @njit
 def _sums_of_squared_deviations(values, labels, sums_of_squares, counts):
     """Each group's sum of squared deviations from its mean, and its count.
 
-    One pass, shifted by each group's first value: `sum(d^2) - sum(d)^2 / n` with
-    `d = x - first`, accumulated in float64. As the first value is one of the
-    group's values, the subtraction cancels at most a factor of `n`; where it
-    would cancel more than `_REDO_ABOVE`, a second pass shifts by the mean instead.
+    One pass gives `sum(x^2) - sum(x)^2 / n`, accumulated in float64. If that loses
+    precision in any group, a second pass sums the squared deviations from the means, as
+    `funcs.nanvar` does.
     """
-    shifts = np.zeros(sums_of_squares.shape)
-    sums = np.empty(sums_of_squares.shape)
-    for take_first in (True, False):
-        sums[:] = 0.0
-        sums_of_squares[:] = 0.0
-        counts[:] = 0
-        for indices in np.ndindex(values.shape):
-            label = labels[indices]
-            if label < 0:
-                continue
-            value = values[indices]
-            if not np.isnan(value):
-                if take_first and counts[label] == 0:
-                    shifts[label] = value
-                counts[label] += 1
-                deviation = value - shifts[label]
-                sums[label] += deviation
-                sums_of_squares[label] += deviation * deviation
+    sums = np.zeros(sums_of_squares.shape)
+    sums_of_squares[:] = 0.0
+    counts[:] = 0
+    for indices in np.ndindex(values.shape):
+        label = labels[indices]
+        if label < 0:
+            continue
+        value = np.float64(values[indices])
+        if not np.isnan(value):
+            counts[label] += 1
+            sums[label] += value
+            sums_of_squares[label] += value * value
 
-        redo = False
-        for label in range(len(sums)):
-            count = max(counts[label], 1)
-            centered = sums_of_squares[label] - sums[label] ** 2 / count
-            redo |= centered * _REDO_ABOVE < sums_of_squares[label]
-            sums_of_squares[label] = centered
-            # The group's mean, which a redo shifts by.
-            shifts[label] += sums[label] / count
-        if not redo:
-            break
+    redo = False
+    means = sums
+    for label in range(len(sums)):
+        total = sums[label]
+        means[label] = total / max(counts[label], 1)
+        smallest = sums_of_squares[label] * _MIN_VARIANCE_RATIO
+        sums_of_squares[label] -= total * means[label]
+        # A single value's difference is exactly 0, unless its square overflows.
+        exact = counts[label] == 1 and sums_of_squares[label] == 0
+        redo |= not exact and not (sums_of_squares[label] >= smallest)
+    if not redo:
+        return
+
+    sums_of_squares[:] = 0.0
+    for indices in np.ndindex(values.shape):
+        label = labels[indices]
+        if label >= 0 and not np.isnan(values[indices]):
+            deviation = values[indices] - means[label]
+            sums_of_squares[label] += deviation * deviation
 
 
 @groupndreduce.wrap(supports_bool=False, supports_ints=False, supports_ddof=True)

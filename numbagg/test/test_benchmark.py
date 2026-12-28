@@ -139,23 +139,15 @@ def test_benchmark_matrix(benchmark, func, func_callable, shape):
 @pytest.mark.parametrize(
     "shape", [pytest.param((100, 100_000), marks=pytest.mark.slow)], indirect=True
 )
-@pytest.mark.parametrize("first", ["typical", "outlier"])
+@pytest.mark.parametrize("offset", [0, 1e9])
 @pytest.mark.benchmark(warmup=True, warmup_iterations=1)
-def test_benchmark_group_var_redo(benchmark, func, array, first):
+def test_benchmark_group_var_redo(benchmark, func, array, offset):
     """
-    `group_nanvar` and `group_nanstd` shift each group by its first value and redo
-    the pass about the mean when that shift cancels badly. With an outlier first in
-    one group of every row, the redo runs on every row; otherwise it never does.
-
-    The redo needs a group much larger than the cancellation threshold of 1024: in a
-    smaller group the outlier dominates the group's own variance, so the shifted sum
-    of squares is at most `n` times the centered one and no redo is needed.
+    `group_nanvar` and `group_nanstd` take a second pass when the first loses precision,
+    which a large offset makes it do in every group. Without one it never does.
     """
-    if first == "outlier":
-        array = array.copy()
-        array[..., 0] = 1e3
-    benchmark.group = f"{func}|{array.shape}|{first}"
-    benchmark(numbagg_group_setup(func, array))
+    benchmark.group = f"{func}|{array.shape}|offset {offset:g}"
+    benchmark(numbagg_group_setup(func, array + offset))
 
 
 @pytest.mark.parametrize(

@@ -757,9 +757,8 @@ def test_group_var_std_large_float32_group(func, np_func):
 )
 @pytest.mark.parametrize("ddof", [0, 1])
 def test_group_var_std_outlier_first(func, np_func, ddof):
-    # The one-pass sums are shifted by each group's first value. An outlier first
-    # leaves the shifted sum of squares far above the centered one, so the pass
-    # about the mean is redone; without the redo, float64 is off by ~5e-10.
+    # A large group whose offset calls for the second pass, with an outlier that puts
+    # its mean away from its first value, beside a small group that needs only one pass.
     rng = np.random.default_rng(0)
     group = 1e9 + rng.standard_normal(100_000)
     group[0] = 1e9 + 1e4
