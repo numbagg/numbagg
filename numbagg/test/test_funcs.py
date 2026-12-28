@@ -51,6 +51,16 @@ def test_fractional_ddof(func, reference, ddof, dtype):
     assert_allclose(result, expected, rtol=1e-6)
 
 
+@pytest.mark.parametrize("func", [nansum, nanmean, nanvar, nancount, anynan])
+@pytest.mark.parametrize("axis", [None, 0, (0, 1)])
+def test_aggregation_rejects_non_array(func, axis):
+    # The `TypeError` used to come after the axis handling, which read `.ndim` or
+    # `.strides` first, so a list raised `AttributeError` for every axis but a single
+    # one.
+    with pytest.raises(TypeError, match="must be arrays"):
+        func([[1.0, 2.0], [3.0, 4.0]], axis=axis)
+
+
 @pytest.mark.parametrize("func", [ffill, bfill])
 @pytest.mark.parametrize(
     "axis",

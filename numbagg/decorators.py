@@ -347,6 +347,12 @@ class ndaggregate(NumbaBaseSimple):
         ddof: float = 1,
         axis: AxisLike | None = None,
     ):
+        # Checked first: the axis handling below reads `.ndim` and `.strides`.
+        if not all(isinstance(a, np.ndarray) for a in arrays):
+            raise TypeError(
+                f"All positional arguments to {self} must be arrays: {arrays}"
+            )
+
         if axis is None:
             axis = tuple(range(arrays[0].ndim))
         else:
@@ -354,11 +360,6 @@ class ndaggregate(NumbaBaseSimple):
 
         # Optimize axis order based on memory layout for better performance
         axis = self._optimize_axis_order(arrays[0], axis)
-
-        if not all(isinstance(a, np.ndarray) for a in arrays):
-            raise TypeError(
-                f"All positional arguments to {self} must be arrays: {arrays}"
-            )
 
         arrays = tuple(move_axes(a, axis) for a in arrays)
 
