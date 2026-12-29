@@ -21,8 +21,8 @@ _T = TypeVar("_T", bound=FloatArray)
 # Integer and bool input returns float64. Its overloads take a single axis, since
 # `axis=()` returns the input itself.
 # Any other array-like, such as a list, falls through to `Any`: the result's dtype
-# depends on what `np.asarray` makes of it, and a pandas or xarray object comes back as
-# its own type.
+# depends on what `np.asarray` makes of it, and a pandas object comes back as its own
+# type.
 
 @overload
 def move_mean(
