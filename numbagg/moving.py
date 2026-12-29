@@ -130,8 +130,8 @@ def move_sum(a: FloatArrayT, window: int, min_count: int, out: FloatArrayT) -> N
 #
 # Most rows never need a shift, so `move_var`, `move_std` and `move_corr` start on raw
 # sums, checking each step the same way against the largest raw sum of squares so far.
-# The first step that fails hands the rest of the row to the shifted kernel, with sums
-# recomputed from that step's window, and the row never comes back.
+# The first step that fails hands the row to the shifted kernel from that step on, and the row
+# never comes back.
 _RESHIFT_RATIO = 1e-6
 # A value beyond this, such as an infinity, can overflow a sum of squares. The sums stay
 # non-finite wherever the shift is until it leaves the window, so a kernel waits for
@@ -140,25 +140,19 @@ _OVERFLOWING = 1e145
 
 
 @njit
-def _shifted_sums(a, start, stop, count):
-    """The mean of the `count` non-NaN values in `a[start:stop]`, as a shift, and the
-    sums of those values' deviations from it and of their squares."""
-    total = 0.0
+def _shifted_sums(a, start, stop):
+    """Mean of the non-NaN values in `a[start:stop]`, as a shift, the sums of their
+    deviations from it and of their squares, and their count."""
+    # Running mean rather than `sum / count` so a constant window whose value isn't
+    # exact in binary gets an exact shift and zero sums, and large values don't
+    # overflow the sum.
+    shift = 0.0
+    count = 0
     for k in range(start, stop):
         ak = np.float64(a[k])
         if not np.isnan(ak):
-            total += ak
-    shift = total / count
-    # `total / count` rounds away from a mean that isn't exact in binary, which would
-    # leave a window of identical values with `sq_dev == 0` below a positive `peak`,
-    # so it would reshift on every step. Correcting the shift by its mean residual
-    # makes it exact for such a window.
-    residual = 0.0
-    for k in range(start, stop):
-        ak = np.float64(a[k])
-        if not np.isnan(ak):
-            residual += ak - shift
-    shift += residual / count
+            count += 1
+            shift += (ak - shift) / count
     dev_sum = sq_sum = 0.0
     for k in range(start, stop):
         ak = np.float64(a[k])
@@ -166,14 +160,13 @@ def _shifted_sums(a, start, stop, count):
             dev = ak - shift
             dev_sum += dev
             sq_sum += dev * dev
-    return shift, dev_sum, sq_sum
+    return shift, dev_sum, sq_sum, count
 
 
 @njit
-def _move_var_careful(
-    a, window, min_count, out, take_sqrt, start, shift, dev_sum, sq_sum, count
-):
+def _move_var_careful(a, window, min_count, out, take_sqrt, start):
     """`move_var` from step `start` on, reshifting wherever the sums need it."""
+    shift, dev_sum, sq_sum, count = _shifted_sums(a, max(start - window, 0), start)
     peak = sq_sum
     aold = 0.0
     for i in range(start, len(a)):
@@ -198,14 +191,11 @@ def _move_var_careful(
             continue
 
         sq_dev = sq_sum - dev_sum * dev_sum / count
-        if sq_sum > peak:
-            peak = sq_sum
+        peak = max(peak, sq_sum)
         if not (sq_dev >= peak * _RESHIFT_RATIO) and (
             np.isfinite(peak) or abs(aold) > _OVERFLOWING
         ):
-            shift, dev_sum, sq_sum = _shifted_sums(
-                a, max(i - window + 1, 0), i + 1, count
-            )
+            shift, dev_sum, sq_sum, _ = _shifted_sums(a, max(i - window + 1, 0), i + 1)
             peak = sq_sum
             sq_dev = sq_sum - dev_sum * dev_sum / count
 
@@ -243,22 +233,7 @@ def _move_var_impl(a, window, min_count, out, take_sqrt):
         if count >= min_count:
             sq_dev = asum_sq - asum * asum / count
             if not (sq_dev >= peak * _RESHIFT_RATIO):
-                start = max(i - window + 1, 0)
-                shift, dev_sum, sq_sum = _shifted_sums(a, start, i + 1, count)
-                variance = (sq_sum - dev_sum * dev_sum / count) / (count - 1)
-                out[i] = np.sqrt(variance) if take_sqrt else variance
-                _move_var_careful(
-                    a,
-                    window,
-                    min_count,
-                    out,
-                    take_sqrt,
-                    i + 1,
-                    shift,
-                    dev_sum,
-                    sq_sum,
-                    count,
-                )
+                _move_var_careful(a, window, min_count, out, take_sqrt, i)
                 return
             variance = sq_dev / (count - 1)
             out[i] = np.sqrt(variance) if take_sqrt else variance
@@ -316,29 +291,20 @@ def move_cov(
 
 
 @njit
-def _shifted_co_sums(a, b, start, stop, count):
-    """`_shifted_sums` for both variables over the `count` pairs in `a[start:stop]`,
+def _shifted_co_sums(a, b, start, stop):
+    """`_shifted_sums` for both variables over the pairs in `a[start:stop]`,
     `b[start:stop]` where neither is NaN, with the sum of the products of their
     deviations."""
-    total_a = total_b = 0.0
+    shift_a = shift_b = 0.0
+    count = 0
     for k in range(start, stop):
         ak = np.float64(a[k])
         bk = np.float64(b[k])
         if not (np.isnan(ak) or np.isnan(bk)):
-            total_a += ak
-            total_b += bk
-    shift_a = total_a / count
-    shift_b = total_b / count
-    # As in `_shifted_sums`, correct each shift by its mean residual.
-    residual_a = residual_b = 0.0
-    for k in range(start, stop):
-        ak = np.float64(a[k])
-        bk = np.float64(b[k])
-        if not (np.isnan(ak) or np.isnan(bk)):
-            residual_a += ak - shift_a
-            residual_b += bk - shift_b
-    shift_a += residual_a / count
-    shift_b += residual_b / count
+            count += 1
+            inv_count = 1.0 / count
+            shift_a += (ak - shift_a) * inv_count
+            shift_b += (bk - shift_b) * inv_count
     dev_sum_a = dev_sum_b = sq_sum_a = sq_sum_b = prod_sum = 0.0
     for k in range(start, stop):
         ak = np.float64(a[k])
@@ -351,13 +317,22 @@ def _shifted_co_sums(a, b, start, stop, count):
             sq_sum_a += dev_a * dev_a
             sq_sum_b += dev_b * dev_b
             prod_sum += dev_a * dev_b
-    return shift_a, shift_b, dev_sum_a, dev_sum_b, sq_sum_a, sq_sum_b, prod_sum
+    return shift_a, shift_b, dev_sum_a, dev_sum_b, sq_sum_a, sq_sum_b, prod_sum, count
 
 
 @njit
-def _move_corr_careful(a, b, window, min_count, out, start, state, count):
+def _move_corr_careful(a, b, window, min_count, out, start):
     """`move_corr` from step `start` on, reshifting wherever the sums need it."""
-    shift_a, shift_b, dev_sum_a, dev_sum_b, sq_sum_a, sq_sum_b, prod_sum = state
+    (
+        shift_a,
+        shift_b,
+        dev_sum_a,
+        dev_sum_b,
+        sq_sum_a,
+        sq_sum_b,
+        prod_sum,
+        count,
+    ) = _shifted_co_sums(a, b, max(start - window, 0), start)
     peak_a = sq_sum_a
     peak_b = sq_sum_b
     aold = bold = 0.0
@@ -393,13 +368,13 @@ def _move_corr_careful(a, b, window, min_count, out, start, state, count):
             out[i] = np.nan
             continue
 
+        peak_a = max(peak_a, sq_sum_a)
+        peak_b = max(peak_b, sq_sum_b)
         count_reciprocal = 1.0 / count
-        if sq_sum_a > peak_a:
-            peak_a = sq_sum_a
-        if sq_sum_b > peak_b:
-            peak_b = sq_sum_b
-        sq_dev_a = sq_sum_a - dev_sum_a * dev_sum_a * count_reciprocal
-        sq_dev_b = sq_sum_b - dev_sum_b * dev_sum_b * count_reciprocal
+        avg_a = dev_sum_a * count_reciprocal
+        avg_b = dev_sum_b * count_reciprocal
+        sq_dev_a = sq_sum_a - dev_sum_a * avg_a
+        sq_dev_b = sq_sum_b - dev_sum_b * avg_b
         if not (
             sq_dev_a >= peak_a * _RESHIFT_RATIO and sq_dev_b >= peak_b * _RESHIFT_RATIO
         ) and (
@@ -407,44 +382,38 @@ def _move_corr_careful(a, b, window, min_count, out, start, state, count):
             or abs(aold) > _OVERFLOWING
             or abs(bold) > _OVERFLOWING
         ):
-            shift_a, shift_b, dev_sum_a, dev_sum_b, sq_sum_a, sq_sum_b, prod_sum = (
-                _shifted_co_sums(a, b, max(i - window + 1, 0), i + 1, count)
-            )
+            (
+                shift_a,
+                shift_b,
+                dev_sum_a,
+                dev_sum_b,
+                sq_sum_a,
+                sq_sum_b,
+                prod_sum,
+                _,
+            ) = _shifted_co_sums(a, b, max(i - window + 1, 0), i + 1)
             peak_a = sq_sum_a
             peak_b = sq_sum_b
-            sq_dev_a = sq_sum_a - dev_sum_a * dev_sum_a * count_reciprocal
-            sq_dev_b = sq_sum_b - dev_sum_b * dev_sum_b * count_reciprocal
+            avg_a = dev_sum_a * count_reciprocal
+            avg_b = dev_sum_b * count_reciprocal
+            sq_dev_a = sq_sum_a - dev_sum_a * avg_a
+            sq_dev_b = sq_sum_b - dev_sum_b * avg_b
 
-        if count < min_count:
-            out[i] = np.nan
-            continue
-        co_dev = prod_sum - dev_sum_a * dev_sum_b * count_reciprocal
-        denominator = np.sqrt(sq_dev_a * sq_dev_b)
-        # An overflow to infinity would otherwise give a correlation of zero.
-        if 0 < denominator < np.inf:
-            out[i] = co_dev / denominator
+        if count >= min_count:
+            sq_devs = sq_dev_a * sq_dev_b
+            # An overflow to infinity would otherwise give a correlation of zero.
+            if 0 < sq_devs < np.inf:
+                out[i] = (prod_sum - dev_sum_a * avg_b) / np.sqrt(sq_devs)
+            else:
+                out[i] = np.nan
         else:
             out[i] = np.nan
-
-
-@njit
-def _corr_from_sums(state, count):
-    _, _, dev_sum_a, dev_sum_b, sq_sum_a, sq_sum_b, prod_sum = state
-    count_reciprocal = 1.0 / count
-    sq_dev_a = sq_sum_a - dev_sum_a * dev_sum_a * count_reciprocal
-    sq_dev_b = sq_sum_b - dev_sum_b * dev_sum_b * count_reciprocal
-    co_dev = prod_sum - dev_sum_a * dev_sum_b * count_reciprocal
-    denominator = np.sqrt(sq_dev_a * sq_dev_b)
-    if 0 < denominator < np.inf:
-        return co_dev / denominator
-    return np.nan
 
 
 @ndmove.wrap(float_loops(lambda T, R: (T[:], T[:], int64, int64, R[:])))
 def move_corr(
     a: FloatArrayT, b: FloatArrayT, window: int, min_count: int, out: FloatArrayT
 ) -> None:
-    # A single pair has no correlation, which `max(min_count, 1)` would also give.
     min_count = max(min_count, 2)
     asum = bsum = prodsum = asum_sq = bsum_sq = peak_a = peak_b = 0.0
     count = 0
@@ -484,9 +453,7 @@ def move_corr(
                 sq_dev_a >= peak_a * _RESHIFT_RATIO
                 and sq_dev_b >= peak_b * _RESHIFT_RATIO
             ):
-                state = _shifted_co_sums(a, b, max(i - window + 1, 0), i + 1, count)
-                out[i] = _corr_from_sums(state, count)
-                _move_corr_careful(a, b, window, min_count, out, i + 1, state, count)
+                _move_corr_careful(a, b, window, min_count, out, i)
                 return
             sq_devs = sq_dev_a * sq_dev_b
             # An overflow to infinity would otherwise give a correlation of zero.
