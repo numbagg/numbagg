@@ -116,17 +116,17 @@ def nanmin(arr: Any, *args, axis: AxisLike | None = None) -> Any: ...
 # dtype: `nanmedian(a, axis=-1, out=<int64 array>, casting="unsafe")` gives back int64,
 # and a boolean `out` likewise. The shape doesn't carry through either — the quantile
 # axis is moved to the front, so the return is a reshaped view of `out`, not `out`
-# itself. Only "some ndarray" holds for every call form they accept, which is what the
-# matrix declarations below say too.
+# itself. A scalar quantile reduced over every axis, without `out`, gives a numpy
+# scalar instead, as numpy's own `nanquantile` and `nanmedian` do.
 def nanquantile(
     a: FloatArray | IntegerArray,
     quantiles: float | Iterable[float],
     axis: AxisLike | None = None,
     **kwargs,
-) -> np.ndarray: ...
+) -> np.ndarray | np.generic: ...
 def nanmedian(
     a: FloatArray | IntegerArray, *, axis: AxisLike | None = None, **kwargs
-) -> np.ndarray: ...
+) -> np.ndarray | np.generic: ...
 def bfill(
     arr: _T,
     *,

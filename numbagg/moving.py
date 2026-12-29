@@ -130,8 +130,8 @@ def move_sum(a: FloatArrayT, window: int, min_count: int, out: FloatArrayT) -> N
 #
 # Most rows never need a shift, so `move_var`, `move_std` and `move_corr` start on raw
 # sums, checking each step the same way against the largest raw sum of squares so far.
-# The first step that fails hands the row to the shifted kernel from that step on, and the row
-# never comes back.
+# The first step that fails hands the row to the shifted kernel from that step on, and
+# the row never comes back.
 _RESHIFT_RATIO = 1e-6
 # A value beyond this, such as an infinity, can overflow a sum of squares. The sums stay
 # non-finite wherever the shift is until it leaves the window, so a kernel waits for

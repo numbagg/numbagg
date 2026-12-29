@@ -19,8 +19,11 @@ from numbagg import (
     anynan,
     bfill,
     ffill,
+    move_corrmatrix,
+    move_mean,
     nanargmax,
     nanargmin,
+    nancorrmatrix,
     nancount,
     nanmax,
     nanmean,
@@ -49,6 +52,87 @@ def test_fractional_ddof(func, reference, ddof, dtype):
     expected = reference(a, axis=1, ddof=ddof)
     assert result.dtype == expected.dtype
     assert_allclose(result, expected, rtol=1e-6)
+
+
+@pytest.mark.parametrize(
+    "func, reference",
+    [
+        (nansum, np.nansum),
+        (nanmean, np.nanmean),
+        (partial(nanvar, ddof=0), partial(np.nanvar, ddof=0)),
+        (partial(nanstd, ddof=0), partial(np.nanstd, ddof=0)),
+        (nanmax, np.nanmax),
+        (nanmin, np.nanmin),
+        (nanmedian, np.nanmedian),
+        (partial(nanquantile, quantiles=0.25), partial(np.nanquantile, q=0.25)),
+    ],
+    ids=lambda f: getattr(f, "__name__", None) or f.func.__name__,
+)
+@pytest.mark.parametrize("axis", [None, 0, 1, (0, 1)])
+def test_aggregation_accepts_list(func, reference, axis):
+    # numpy's counterparts accept a list. Before #996 these raised `TypeError` or
+    # `AttributeError`, depending on the decorator and the axis.
+    data = [[1.0, np.nan, 3.0], [4.0, 5.0, 6.5]]
+    result = func(data, axis=axis)
+    expected = reference(data, axis=axis)
+    assert type(result) is type(expected)
+    assert np.shape(result) == np.shape(expected)
+    assert np.asarray(result).dtype == np.asarray(expected).dtype
+    assert_allclose(result, expected)
+
+
+@pytest.mark.parametrize(
+    "func, reference", [(nanargmax, np.nanargmax), (nanargmin, np.nanargmin)]
+)
+@pytest.mark.parametrize("axis", [None, 0, 1])
+def test_argreduction_accepts_list(func, reference, axis):
+    data = [[1.0, np.nan, 3.0], [4.0, 5.0, 0.5]]
+    result = func(data, axis=axis)
+    expected = reference(data, axis=axis)
+    assert type(result) is type(expected)
+    assert np.asarray(result).dtype == np.asarray(expected).dtype
+    assert_array_equal(result, expected)
+
+
+@pytest.mark.parametrize(
+    "func",
+    [
+        nancount,
+        anynan,
+        allnan,
+        partial(move_mean, window=2),
+        partial(move_exp_nanmean, alpha=0.5),
+        ffill,
+        bfill,
+        nancorrmatrix,
+        partial(move_corrmatrix, window=2),
+    ],
+    ids=lambda f: getattr(f, "__name__", None) or f.func.__name__,
+)
+def test_accepts_list_like_array(func):
+    # Functions without a direct numpy counterpart accept a list too, as the same
+    # values in an array.
+    data = [[1.0, np.nan, 3.0], [4.0, 5.0, 6.5]]
+    expected = func(np.array(data))
+    result = func(data)
+    assert type(result) is type(expected)
+    assert np.asarray(result).dtype == np.asarray(expected).dtype
+    assert_array_equal(result, expected)
+
+
+@pytest.mark.parametrize(
+    "func",
+    [partial(move_mean, window=2), partial(move_exp_nanmean, alpha=0.5), ffill, bfill],
+    ids=lambda f: getattr(f, "__name__", None) or f.func.__name__,
+)
+def test_series_keeps_its_type(func):
+    # Converting list input with `np.asarray` leaves a pandas object alone, so a
+    # function that returned one for it still does.
+    pd = pytest.importorskip("pandas")
+    series = pd.Series([1.0, np.nan, 3.0, 4.0])
+    result = func(series)
+    assert isinstance(result, pd.Series)
+    assert_array_equal(result.to_numpy(), func(series.to_numpy()))
 
 
 @pytest.mark.parametrize("func", [ffill, bfill])
@@ -330,6 +414,48 @@ def test_nanquantile_result_dtype(quantiles, input_dtype):
     assert_allclose(result, np.nanquantile(x.astype(np.float64), quantiles))
 
 
+@pytest.mark.parametrize(
+    "func",
+    [
+        pytest.param(lambda m, x, axis: m.nanquantile(x, 0.5, axis=axis), id="q=0.5"),
+        pytest.param(lambda m, x, axis: m.nanquantile(x, 1, axis=axis), id="q=1"),
+        pytest.param(
+            lambda m, x, axis: m.nanquantile(x, np.array(0.5), axis=axis),
+            id="q=array(0.5)",
+        ),
+        pytest.param(
+            lambda m, x, axis: m.nanquantile(x, [0.5], axis=axis), id="q=[0.5]"
+        ),
+        pytest.param(lambda m, x, axis: m.nanmedian(x, axis=axis), id="median"),
+    ],
+)
+@pytest.mark.parametrize(
+    "shape, axis", [((4,), None), ((4,), 0), ((2, 3), None), ((2, 3), (0, 1))]
+)
+@pytest.mark.parametrize("dtype", [np.float64, np.float32, np.int64])
+def test_nanquantile_result_type(func, shape, axis, dtype):
+    # A full reduction with a scalar quantile returns a numpy scalar, as numpy does.
+    import numbagg
+
+    x = np.arange(np.prod(shape)).reshape(shape).astype(dtype)
+    result = func(numbagg, x, axis)
+    expected = func(np, x, axis)
+    assert type(result) is type(expected)
+    assert np.shape(result) == np.shape(expected)
+    assert_allclose(result, expected)
+
+
+def test_nanquantile_out_returns_array():
+    # With `out`, which carries the gufunc's quantile axis, the result stays a view
+    # of it rather than becoming a scalar.
+    x = np.arange(4.0)
+    out = np.empty(1)
+    result = nanquantile(x, 0.5, out=out)
+    assert isinstance(result, np.ndarray)
+    assert np.shares_memory(result, out)
+    assert result == 1.5
+
+
 def test_nanquantile_float32_keeps_quantile_precision():
     # The quantile stays float64 in the float32 loop: as float32, 0.3 would be
     # 0.30000001, putting the rank just past 3 and returning a sliver above 0.
@@ -436,6 +562,25 @@ def test_nanquantile_rejects_higher_dimensional_quantiles():
         np.nanquantile(arr, quantiles)
     with pytest.raises(ValueError):
         nanquantile(arr, quantiles)
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_nanmedian_infinite_values(dtype):
+    a = np.array(
+        [
+            [1, 2, np.inf],
+            [1, np.nan, np.inf],
+            [np.inf, np.nan, np.nan],
+            [-np.inf, -np.inf, 3],
+            [-np.inf, np.nan, np.inf],
+        ],
+        dtype=dtype,
+    )
+    result = nanmedian(a, axis=-1)
+    with np.errstate(invalid="ignore"):  # averaging opposite infinities
+        expected = np.nanmedian(a, axis=-1)
+    assert result.dtype == expected.dtype
+    assert_array_equal(result, expected)
 
 
 def test_nanquantile_no_valid_obs():
