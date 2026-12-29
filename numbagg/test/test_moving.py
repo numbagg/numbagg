@@ -297,7 +297,7 @@ def _hard_variance_inputs():
     `(a, b)` for the two-variable functions."""
     rs = np.random.RandomState(0)
     n = 400
-    noise = rs.standard_normal((4, n))
+    noise = rs.standard_normal((2, n))
     offset = 1.75e9 + noise[0]
     yield "offset", offset, offset + noise[1]
     small = noise[0].copy()
@@ -424,10 +424,9 @@ def test_move_variance_recovers_after_overflow(rs, value):
 
 
 @pytest.mark.filterwarnings("ignore:overflow encountered:RuntimeWarning")
-def test_move_corr_overflowing_variances():
+def test_move_corr_overflowing_variances(rs):
     """Values whose squared deviations overflow give NaN rather than a finite
     correlation computed from infinite variances."""
-    rs = np.random.RandomState(0)
     a = rs.standard_normal(50) * 1e200
     b = rs.standard_normal(50) * 1e200
     assert np.isnan(nb.move_corr(a, b, window=10)).all()
