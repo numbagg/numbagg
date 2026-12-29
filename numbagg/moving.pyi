@@ -1,7 +1,7 @@
-from typing import SupportsIndex, TypeVar, overload
+from typing import Any, SupportsIndex, TypeVar, overload
 
 import numpy as np
-from numpy.typing import NDArray
+from numpy.typing import ArrayLike, NDArray
 
 from numbagg.moving_matrix import move_corrmatrix, move_covmatrix
 from numbagg.utils import AxisLike, FloatArray, IntegerArray
@@ -20,6 +20,9 @@ __all__ = [
 _T = TypeVar("_T", bound=FloatArray)
 # Integer and bool input returns float64. Its overloads take a single axis, since
 # `axis=()` returns the input itself.
+# Any other array-like, such as a list, falls through to `Any`: the result's dtype
+# depends on what `np.asarray` makes of it, and a pandas or xarray object comes back as
+# its own type.
 
 @overload
 def move_mean(
@@ -40,6 +43,15 @@ def move_mean(
     axis: SupportsIndex = -1,
 ) -> NDArray[np.float64]: ...
 @overload
+def move_mean(
+    arr: ArrayLike,
+    /,
+    *,
+    window: int,
+    min_count: int | None = None,
+    axis: AxisLike = -1,
+) -> Any: ...
+@overload
 def move_sum(
     arr: _T,
     /,
@@ -57,6 +69,15 @@ def move_sum(
     min_count: int | None = None,
     axis: SupportsIndex = -1,
 ) -> NDArray[np.float64]: ...
+@overload
+def move_sum(
+    arr: ArrayLike,
+    /,
+    *,
+    window: int,
+    min_count: int | None = None,
+    axis: AxisLike = -1,
+) -> Any: ...
 @overload
 def move_std(
     arr: _T,
@@ -76,6 +97,15 @@ def move_std(
     axis: SupportsIndex = -1,
 ) -> NDArray[np.float64]: ...
 @overload
+def move_std(
+    arr: ArrayLike,
+    /,
+    *,
+    window: int,
+    min_count: int | None = None,
+    axis: AxisLike = -1,
+) -> Any: ...
+@overload
 def move_var(
     arr: _T,
     /,
@@ -93,6 +123,15 @@ def move_var(
     min_count: int | None = None,
     axis: SupportsIndex = -1,
 ) -> NDArray[np.float64]: ...
+@overload
+def move_var(
+    arr: ArrayLike,
+    /,
+    *,
+    window: int,
+    min_count: int | None = None,
+    axis: AxisLike = -1,
+) -> Any: ...
 @overload
 def move_cov(
     a: _T,
@@ -114,6 +153,16 @@ def move_cov(
     axis: SupportsIndex = -1,
 ) -> NDArray[np.float64]: ...
 @overload
+def move_cov(
+    a: ArrayLike,
+    b: ArrayLike,
+    /,
+    *,
+    window: int,
+    min_count: int | None = None,
+    axis: AxisLike = -1,
+) -> Any: ...
+@overload
 def move_corr(
     a: _T,
     b: _T,
@@ -133,3 +182,13 @@ def move_corr(
     min_count: int | None = None,
     axis: SupportsIndex = -1,
 ) -> NDArray[np.float64]: ...
+@overload
+def move_corr(
+    a: ArrayLike,
+    b: ArrayLike,
+    /,
+    *,
+    window: int,
+    min_count: int | None = None,
+    axis: AxisLike = -1,
+) -> Any: ...
