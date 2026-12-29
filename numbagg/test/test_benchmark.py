@@ -10,14 +10,17 @@ from .. import (
     group_nanmin,
     group_nanstd,
     group_nanvar,
+    move_corr,
     move_corrmatrix,
     move_covmatrix,
     move_exp_nancorrmatrix,
     move_exp_nancovmatrix,
+    move_std,
+    move_var,
     nancorrmatrix,
     nancovmatrix,
 )
-from .conftest import numbagg_group_setup
+from .conftest import COMPARISONS, numbagg_group_setup
 
 
 @pytest.fixture(
@@ -133,6 +136,25 @@ def test_benchmark_matrix(benchmark, func, func_callable, shape):
     """
     benchmark.group = f"{func}|{shape}"
     benchmark(func_callable)
+
+
+@pytest.mark.parametrize("func", [move_var, move_std, move_corr], indirect=True)
+@pytest.mark.parametrize(
+    "shape", [pytest.param((100, 100_000), marks=pytest.mark.slow)], indirect=True
+)
+@pytest.mark.parametrize("route", ["raw_sums", "shifted"])
+@pytest.mark.benchmark(warmup=True, warmup_iterations=1)
+def test_benchmark_move_var_route(benchmark, func, array, route):
+    """
+    `move_var`, `move_std` and `move_corr` run each row on raw sums until a window
+    loses precision, then hand the rest of the row to a slower kernel that sums each
+    value's deviation from a shift. The `raw_sums` case is the `array` fixture's
+    values in [0.1, 1), which never lose precision. The `shifted` case adds 1.75e9 to
+    them, so each row hands over at its first window with enough values.
+    """
+    offset = {"raw_sums": 0.0, "shifted": 1.75e9}[route]
+    benchmark.group = f"{func}|{array.shape}|{route}"
+    benchmark(COMPARISONS[func]["numbagg"](array + offset))
 
 
 @pytest.mark.parametrize("func", [group_nanvar, group_nanstd], indirect=True)

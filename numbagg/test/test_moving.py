@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose, assert_array_equal
 
+import numbagg as nb
 from numbagg import (
     MOVE_FUNCS,
     MOVE_MATRIX_FUNCS,
@@ -289,6 +290,146 @@ def test_numerical_issues_float32_move_sum_100(rs):
     result = move_sum(arr, window=10)
     expected = np.sum(arr[:10])
     assert result[-1] == expected, result[-1] - expected
+
+
+def _hard_variance_inputs():
+    """Inputs whose moving variance a sum-of-squares formula gets wrong (#990), each as
+    `(a, b)` for the two-variable functions."""
+    rs = np.random.RandomState(0)
+    n = 400
+    noise = rs.standard_normal((2, n))
+    offset = 1.75e9 + noise[0]
+    yield "offset", offset, offset + noise[1]
+    small = noise[0].copy()
+    yield (
+        "offset_float32",
+        (1e4 + small).astype(np.float32),
+        (1e4 + small + noise[1]).astype(np.float32),
+    )
+    outlier = noise[0].copy()
+    outlier[0] = 1e9
+    outlier[150] = -1e12
+    yield "outlier", outlier, outlier + noise[1]
+    level = noise[0].copy()
+    level[: n // 2] += 1e8
+    yield "level_change", level, level * 0.5 + noise[1]
+    contraction = noise[0].copy()
+    contraction[: n // 2] *= 1e7
+    yield "scale_contraction", contraction, contraction * 0.5 + noise[1]
+
+
+def _two_pass_moments(a, b, window, min_count):
+    """Each window's sample variances of `a` and `b` and their sample covariance,
+    from deviations about the window's own mean, in float64; NaN below `min_count`."""
+    var_a, var_b, cov = (np.full(len(a), np.nan) for _ in range(3))
+    for i in range(len(a)):
+        wa = a[max(i - window + 1, 0) : i + 1].astype(np.float64)
+        wb = b[max(i - window + 1, 0) : i + 1].astype(np.float64)
+        if len(wa) < max(min_count, 2):
+            continue
+        da = wa - wa.mean()
+        db = wb - wb.mean()
+        var_a[i] = da @ da / (len(wa) - 1)
+        var_b[i] = db @ db / (len(wa) - 1)
+        cov[i] = da @ db / (len(wa) - 1)
+    return var_a, var_b, cov
+
+
+@pytest.mark.parametrize(
+    "name,a,b",
+    list(_hard_variance_inputs()),
+    ids=[name for name, *_ in _hard_variance_inputs()],
+)
+@pytest.mark.parametrize("window,min_count", [(20, 20), (20, 3), (100, 100)])
+def test_move_variance_cancellation(name, a, b, window, min_count):
+    """Values large relative to their spread, and an outlier, level change or scale
+    contraction leaving the window, give each window's two-pass moments.
+
+    A raw sum-of-squares formula cancels on the first, and the error it takes on from
+    the others persists after they've left the window (#990)."""
+    var_a, var_b, cov = _two_pass_moments(a, b, window, min_count)
+    rtol = 1e-4 if a.dtype == np.float32 else 1e-9
+    kwargs = dict(window=window, min_count=min_count)
+    assert_allclose(nb.move_var(a, **kwargs), var_a, rtol=rtol)
+    assert_allclose(nb.move_std(a, **kwargs), np.sqrt(var_a), rtol=rtol)
+    assert_allclose(
+        nb.move_corr(a, b, **kwargs), cov / np.sqrt(var_a * var_b), atol=rtol
+    )
+
+
+@pytest.mark.parametrize("window,min_count", [(20, 20), (20, 3)])
+@pytest.mark.parametrize("where", ["start", "middle", "end"])
+def test_move_variance_hands_over_anywhere_in_a_row(rs, where, window, min_count):
+    """The kernels run on raw sums until a step loses precision, and hand the rest of
+    the row to the shifted sums from that step. The step can be anywhere in a row."""
+    n = 200
+    a, noise = rs.standard_normal((2, n))
+    # An outlier fails the check on the step it leaves the window.
+    if where == "start":
+        a += 1.75e9
+    elif where == "middle":
+        a[n // 2] = 1e9
+    else:
+        a[n - 1 - window] = 1e9
+    b = a * 0.5 + noise
+    var_a, var_b, cov = _two_pass_moments(a, b, window, min_count)
+    kwargs = dict(window=window, min_count=min_count)
+    assert_allclose(nb.move_var(a, **kwargs), var_a, rtol=1e-9)
+    assert_allclose(nb.move_std(a, **kwargs), np.sqrt(var_a), rtol=1e-9)
+    assert_allclose(
+        nb.move_corr(a, b, **kwargs), cov / np.sqrt(var_a * var_b), atol=1e-9
+    )
+
+
+@pytest.mark.filterwarnings("ignore:invalid value:RuntimeWarning")
+def test_move_variance_recovers_after_inf_beside_nan(rs):
+    """An infinity followed by a NaN hands over to the shifted sums, which have to
+    recover once the infinity leaves."""
+    a, b = rs.standard_normal((2, 60))
+    expected_var = nb.move_var(a, window=5)
+    expected_corr = nb.move_corr(a, b, window=5)
+    a[20] = np.inf
+    a[21] = np.nan
+    assert_allclose(nb.move_var(a, window=5)[26:], expected_var[26:])
+    assert_allclose(nb.move_std(a, window=5)[26:], np.sqrt(expected_var[26:]))
+    assert_allclose(nb.move_corr(a, b, window=5)[26:], expected_corr[26:])
+    assert np.isnan(nb.move_var(a, window=5)[20:26]).all()
+
+
+def test_move_variance_after_outlier_leaves_a_lone_value():
+    """An outlier swamps a value beside it in the running sums, so the value left alone
+    in the window once the outlier leaves has to be read again."""
+    a = np.array([1e16, np.nan, 0.3, np.nan, np.nan, 0.4, 0.5, 0.7])
+    expected = [np.var([0.3, 0.4], ddof=1), np.var([0.4, 0.5], ddof=1)]
+    result = nb.move_var(a, window=4, min_count=2)
+    assert_allclose(result[5:7], expected)
+    b = np.array([1.0, np.nan, 0.5, np.nan, np.nan, 0.8, 0.6, 0.1])
+    result = nb.move_corr(a, b, window=6, min_count=3)
+    assert_allclose(
+        result[7], np.corrcoef([0.3, 0.4, 0.5, 0.7], [0.5, 0.8, 0.6, 0.1])[0, 1]
+    )
+
+
+@pytest.mark.filterwarnings("ignore:(overflow|invalid value):RuntimeWarning")
+@pytest.mark.parametrize("value", [np.inf, -np.inf, 1e200, np.finfo(np.float64).min])
+def test_move_variance_recovers_after_overflow(rs, value):
+    """A value whose square overflows affects only the windows it is in."""
+    a, b = rs.standard_normal((2, 60))
+    expected_var = nb.move_var(a, window=10)
+    expected_corr = nb.move_corr(a, b, window=10)
+    a[[20, 23]] = value
+    assert_allclose(nb.move_var(a, window=10)[33:], expected_var[33:])
+    assert_allclose(nb.move_corr(a, b, window=10)[33:], expected_corr[33:])
+    assert not np.isfinite(nb.move_var(a, window=10)[20:33]).any()
+
+
+@pytest.mark.filterwarnings("ignore:overflow encountered:RuntimeWarning")
+def test_move_corr_overflowing_variances(rs):
+    """Values whose squared deviations overflow give NaN rather than a finite
+    correlation computed from infinite variances."""
+    a = rs.standard_normal(50) * 1e200
+    b = rs.standard_normal(50) * 1e200
+    assert np.isnan(nb.move_corr(a, b, window=10)).all()
 
 
 def slow_move_mean(a, window, min_count=None, axis=-1):

@@ -34,11 +34,12 @@ __all__ = [
 # subtracting one changes nothing in exact arithmetic; float64 accumulators fix the
 # first loss and the offset fixes the second. #759 applies the same remedy to the
 # static `nancovmatrix` / `nancorrmatrix`, which share this rationale. #758 proposed
-# it for the non-matrix moving functions and was closed unmerged, so `move_var`,
-# `move_std`, `move_cov` and `move_corr` still compute their products in the input
-# dtype and subtract no offset — their scalar accumulators are float64 either way,
-# since numba types `asum = 0.0` as float64. The difference between the two modules
-# is that, not a partial rollout.
+# it for the non-matrix moving functions with a fixed anchor and was closed unmerged.
+# `move_var`, `move_std` and `move_corr` now promote each value to float64 and, once
+# precision is lost, sum deviations from a shift reset to the window's mean (see
+# the comment above `_RESHIFT_RATIO` in `moving.py`). `move_cov` still computes its
+# products in the input dtype and subtracts no offset — its scalar accumulators are
+# float64 either way, since numba types `asum = 0.0` as float64.
 #
 # Read that close before changing the offset here, because its objection was to a
 # fixed prefix anchor as such, which is what this module uses: it "is not correct
