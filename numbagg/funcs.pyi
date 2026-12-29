@@ -2,9 +2,9 @@ from collections.abc import Iterable
 from typing import Any, TypeVar, overload
 
 import numpy as np
-from numpy.typing import NDArray
+from numpy.typing import ArrayLike, NDArray
 
-from .utils import AxisLike, FloatArray, IntegerArray, NumericArray
+from .utils import AxisLike, NumericArray
 
 _T = TypeVar("_T", bound=NumericArray)
 
@@ -119,26 +119,42 @@ def nanmin(arr: Any, *args, axis: AxisLike | None = None) -> Any: ...
 # itself. A scalar quantile reduced over every axis, without `out`, gives a numpy
 # scalar instead, as numpy's own `nanquantile` and `nanmedian` do.
 def nanquantile(
-    a: FloatArray | IntegerArray,
+    a: ArrayLike,
     quantiles: float | Iterable[float],
     axis: AxisLike | None = None,
     **kwargs,
 ) -> np.ndarray | np.generic: ...
 def nanmedian(
-    a: FloatArray | IntegerArray, *, axis: AxisLike | None = None, **kwargs
+    a: ArrayLike, *, axis: AxisLike | None = None, **kwargs
 ) -> np.ndarray | np.generic: ...
+@overload
 def bfill(
     arr: _T,
     *,
     limit: int | None = None,
     axis: AxisLike = -1,
 ) -> _T: ...
+@overload
+def bfill(
+    arr: ArrayLike,
+    *,
+    limit: int | None = None,
+    axis: AxisLike = -1,
+) -> Any: ...
+@overload
 def ffill(
     arr: _T,
     *,
     limit: int | None = None,
     axis: AxisLike = -1,
 ) -> _T: ...
+@overload
+def ffill(
+    arr: ArrayLike,
+    *,
+    limit: int | None = None,
+    axis: AxisLike = -1,
+) -> Any: ...
 
 # `(..., vars, obs) -> (..., vars, vars)`: the trailing `obs` axis is replaced by a
 # second `vars` axis, so the input's shape does not carry through. Nor does its dtype:
@@ -146,7 +162,7 @@ def ffill(
 # supplied array itself — `nancovmatrix(a_float32, out=<int64 array>, casting="unsafe")`
 # hands back that int64 array. Only "some ndarray" holds for every call form the runtime
 # accepts, which is what `move_covmatrix` / `move_corrmatrix` declare too.
-def nancovmatrix(a: FloatArray | IntegerArray, **kwargs) -> np.ndarray: ...
-def nancorrmatrix(a: FloatArray | IntegerArray, **kwargs) -> np.ndarray: ...
+def nancovmatrix(a: ArrayLike, **kwargs) -> np.ndarray: ...
+def nancorrmatrix(a: ArrayLike, **kwargs) -> np.ndarray: ...
 
 count = nancount

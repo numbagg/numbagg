@@ -60,3 +60,29 @@ def test_unreadable_dtype_falls_back_to_any():
     assert isinstance(assert_type(numbagg.nanmean(_I64), Any), np.float64)
     untyped: Any = _F64
     assert_type(numbagg.nansum(untyped), Any)
+
+
+def test_array_like_input_is_accepted():
+    # Every function converts a list with `np.asarray`, as numpy's do, so the stubs
+    # accept one rather than only arrays.
+    values = [[1.0, 2.0, np.nan], [4.0, 5.0, 6.0]]
+    assert_type(numbagg.move_mean(values, window=2), Any)
+    assert_type(numbagg.move_corr(values, values, window=2), Any)
+    assert_type(numbagg.move_exp_nanmean(values, alpha=0.5), Any)
+    assert_type(numbagg.move_exp_nancov(values, values, alpha=0.5), Any)
+    assert_type(numbagg.ffill(values), Any)
+    assert_type(numbagg.bfill(values, axis=0), Any)
+    assert isinstance(numbagg.move_sum(values, window=2), np.ndarray)
+    assert isinstance(numbagg.nanquantile(values, 0.5), np.generic)
+    assert isinstance(numbagg.nanmedian(values, axis=-1), np.ndarray)
+    assert numbagg.nancovmatrix(values).shape == (2, 2)
+    assert numbagg.nancorrmatrix(values).shape == (2, 2)
+    assert isinstance(numbagg.move_covmatrix(values, window=2), np.ndarray)
+    assert isinstance(numbagg.move_exp_nancorrmatrix(values, alpha=0.5), np.ndarray)
+
+
+def test_array_input_keeps_its_overload():
+    # The array-like fallback doesn't shadow the dtype-preserving overloads.
+    assert_type(numbagg.move_mean(_F32, window=2), NDArray[np.float32])
+    assert_type(numbagg.move_exp_nansum(_I64, alpha=0.5), NDArray[np.float64])
+    assert_type(numbagg.ffill(_F64), NDArray[np.float64])
