@@ -8,6 +8,8 @@ from .. import (
     group_nanlast,
     group_nanmax,
     group_nanmin,
+    group_nanstd,
+    group_nanvar,
     move_corrmatrix,
     move_covmatrix,
     move_exp_nancorrmatrix,
@@ -15,6 +17,7 @@ from .. import (
     nancorrmatrix,
     nancovmatrix,
 )
+from .conftest import numbagg_group_setup
 
 
 @pytest.fixture(
@@ -130,6 +133,31 @@ def test_benchmark_matrix(benchmark, func, func_callable, shape):
     """
     benchmark.group = f"{func}|{shape}"
     benchmark(func_callable)
+
+
+@pytest.mark.parametrize("func", [group_nanvar, group_nanstd], indirect=True)
+@pytest.mark.parametrize(
+    "shape", [pytest.param((100, 100_000), marks=pytest.mark.slow)], indirect=True
+)
+@pytest.mark.parametrize(
+    ("route", "offset"),
+    [
+        pytest.param("one_pass", 0, id="one_pass"),
+        pytest.param("second_pass", 1e9, id="second_pass"),
+    ],
+)
+@pytest.mark.benchmark(warmup=True, warmup_iterations=1)
+def test_benchmark_group_var_passes(benchmark, func, array, route, offset):
+    """
+    Time both routes through `group_nanvar` and `group_nanstd`. `array`'s values lie in
+    [0.1, 1), a couple of standard deviations from zero, so the first pass keeps enough
+    precision and the call ends there. A 1e9 offset puts every group's mean far more
+    than ~1,000 standard deviations from zero, so the first pass's sums cancel and the
+    call takes a second pass about the means. One such group sends the whole call
+    through the second pass, so these two cases cover both routes.
+    """
+    benchmark.group = f"{func}|{array.shape}|{route}"
+    benchmark(numbagg_group_setup(func, array + offset))
 
 
 @pytest.mark.parametrize(
