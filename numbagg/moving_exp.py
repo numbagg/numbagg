@@ -1,4 +1,5 @@
 import numpy as np
+from numba import njit
 
 from .decorators import float_loops, ndmoveexp
 from .utils import FloatArray, FloatArrayT
@@ -91,10 +92,11 @@ def move_exp_nansum(
             out[i] = np.nan
 
 
-@ndmoveexp.wrap(float_loops(lambda T, R: (T[:], R[:], R, R[:])))
-def move_exp_nanvar(
-    a: FloatArrayT, alpha: FloatArray, min_weight: float, out: FloatArrayT
-) -> None:
+# `error_model="numpy"`: before the first non-NaN value, `sum_weight` is 0, and
+# `0.0 / 0.0` must give NaN rather than raise.
+@njit(error_model="numpy", inline="always")
+def _move_exp_nanvar_impl(a, alpha, min_weight, out, take_sqrt):
+    """`move_exp_nanvar`, or its square root when `take_sqrt` is true."""
     N: int = len(a)
 
     # mean: decayed mean of the sequence values.
@@ -143,9 +145,17 @@ def move_exp_nanvar(
 
         # An infinite value has no defined deviation from the mean, so gives NaN.
         if weight >= min_weight and bias > 0 and np.isfinite(var_biased):
-            out[i] = var_biased / bias
+            variance = var_biased / bias
+            out[i] = np.sqrt(variance) if take_sqrt else variance
         else:
             out[i] = np.nan
+
+
+@ndmoveexp.wrap(float_loops(lambda T, R: (T[:], R[:], R, R[:])))
+def move_exp_nanvar(
+    a: FloatArrayT, alpha: FloatArray, min_weight: float, out: FloatArrayT
+) -> None:
+    _move_exp_nanvar_impl(a, alpha, min_weight, out, False)
 
 
 @ndmoveexp.wrap(float_loops(lambda T, R: (T[:], R[:], R, R[:])))
@@ -162,62 +172,7 @@ def move_exp_nanstd(
     (If anyone knows the math well and wants to take a pass at improving it,
     contributions are welcome.)
     """
-    # This is very similar to `move_exp_nanvar`, but square-roots in the final step. It
-    # could be implemented as a wrapper around `move_exp_nanvar`, but it causes a couple
-    # of small complications around warnings for `np.sqrt` on invalid values, and passing
-    # the `axis` parameter, such that it was easier to just copy-pasta.
-
-    N: int = len(a)
-
-    # mean: decayed mean of the sequence values.
-    # sum_sq_dev: decayed sum of the squared deviations from `mean`.
-    # sum_weight: decayed count of non-missing values observed so far in the sequence.
-    # sum_weight_2: decayed sum of the (already-decayed) weights of non-missing values.
-    #
-    # We update the deviations directly (Welford's algorithm, with weights) rather than
-    # subtracting the squared mean from the mean of the squares, since those are nearly
-    # equal when the values are large relative to their spread.
-    mean = sum_sq_dev = sum_weight = sum_weight_2 = weight = 0.0
-
-    for i in range(N):
-        a_i = out.dtype.type(a[i])
-        alpha_i = alpha[i]
-        decay = 1.0 - alpha_i
-
-        # decay the values
-        sum_sq_dev *= decay
-        sum_weight *= decay
-        # We decay this twice because we want the weight^2, so need to decay again
-        # (We could explain this better; contributions welcome...)
-        sum_weight_2 *= decay**2
-        weight *= decay
-
-        if not np.isnan(a_i):
-            prior_weight = sum_weight
-            sum_weight += 1.0
-            sum_weight_2 += 1.0
-            weight_reciprocal = 1.0 / sum_weight
-            delta = a_i - mean
-            mean += delta * weight_reciprocal
-            sum_sq_dev += delta * (delta * (prior_weight * weight_reciprocal))
-            weight += alpha_i
-
-        var_biased = sum_sq_dev / sum_weight
-
-        # - Ultimately we want `sum(weights_norm**2)`, where `weights_norm` is
-        #   `weights / sum(weights)`:
-        #
-        #   sum(weights_norm**2)
-        #   = sum(weights**2 / sum(weights)**2)
-        #   = sum(weights**2) / sum(weights)**2
-        #   = sum_weight_2 / sum_weight**2
-        bias = 1 - sum_weight_2 / (sum_weight**2)
-
-        # An infinite value has no defined deviation from the mean, so gives NaN.
-        if weight >= min_weight and bias > 0 and np.isfinite(var_biased):
-            out[i] = np.sqrt(var_biased / bias)
-        else:
-            out[i] = np.nan
+    _move_exp_nanvar_impl(a, alpha, min_weight, out, True)
 
 
 @ndmoveexp.wrap(float_loops(lambda T, R: (T[:], T[:], R[:], R, R[:])))
