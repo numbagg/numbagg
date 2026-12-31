@@ -146,6 +146,132 @@ def _first_observation_shift(a):
     return shift
 
 
+# The correlation and covariance kernels share one implementation per family, with a
+# `corr` flag. `inline="always"` lets each gufunc compile the flag away, and
+# `error_model="numpy"` matches the gufuncs, as with `_move_exp_nanvar_impl` in
+# `moving_exp.py`.
+@njit(error_model="numpy", inline="always")
+def _move_matrix_impl(a, window, min_count, out, corr):
+    """`move_corrmatrix`, or `move_covmatrix` when `corr` is false."""
+    n_obs = a.shape[0]
+    n_vars = a.shape[1]
+    min_count = max(min_count, 1)
+
+    # Each variable is offset by the mean of its first `min(window, min_count)`
+    # observations, and the accumulators run in float64. Correlation and covariance
+    # are invariant to a per-variable offset, so this changes nothing in exact
+    # arithmetic, but it keeps the significant digits: the sums below scale with the
+    # square of the values, so on data sitting far from zero the final subtraction is
+    # nearly all cancellation. See the module comment for why this particular offset.
+    shift = _leading_rows_shift(a, min(window, min_count))
+
+    # Initialize pairwise statistics - each (i,j) pair tracks its own statistics
+    # to ensure all moments are computed over the same set of observations. Only
+    # the correlation needs the sums of squares; the covariance leaves them as
+    # aliases it never touches, since allocating even unused empty arrays slowed
+    # `move_exp_nancovmatrix` by ~9% on a float64 (200, 20000, 5) input.
+    sums_i = np.zeros((n_vars, n_vars), dtype=np.float64)
+    sums_j = np.zeros((n_vars, n_vars), dtype=np.float64)
+    sums_sq_i = np.zeros((n_vars, n_vars), dtype=np.float64) if corr else sums_i
+    sums_sq_j = np.zeros((n_vars, n_vars), dtype=np.float64) if corr else sums_j
+    prods = np.zeros((n_vars, n_vars), dtype=np.float64)
+    pair_counts = np.zeros((n_vars, n_vars), dtype=np.int64)
+
+    for t in range(n_obs):
+        # Remove old values when window slides
+        if t >= window:
+            for i in range(n_vars):
+                old_val_i = np.float64(a[t - window, i]) - shift[i]
+                if np.isnan(old_val_i):
+                    continue
+                for j in range(n_vars):
+                    old_val_j = np.float64(a[t - window, j]) - shift[j]
+                    if np.isnan(old_val_j):
+                        continue
+                    # Only update pairwise statistics for observations where BOTH are valid
+                    sums_i[i, j] -= old_val_i
+                    sums_j[i, j] -= old_val_j
+                    if corr:
+                        sums_sq_i[i, j] -= old_val_i * old_val_i
+                        sums_sq_j[i, j] -= old_val_j * old_val_j
+                    prods[i, j] -= old_val_i * old_val_j
+                    pair_counts[i, j] -= 1
+
+        # Add new values
+        for i in range(n_vars):
+            new_val_i = np.float64(a[t, i]) - shift[i]
+            if np.isnan(new_val_i):
+                continue
+            for j in range(n_vars):
+                new_val_j = np.float64(a[t, j]) - shift[j]
+                if np.isnan(new_val_j):
+                    continue
+                # Only update pairwise statistics for observations where BOTH are valid
+                sums_i[i, j] += new_val_i
+                sums_j[i, j] += new_val_j
+                if corr:
+                    sums_sq_i[i, j] += new_val_i * new_val_i
+                    sums_sq_j[i, j] += new_val_j * new_val_j
+                prods[i, j] += new_val_i * new_val_j
+                pair_counts[i, j] += 1
+
+        # Compute the matrix for the current window
+        for i in range(n_vars):
+            for j in range(n_vars):
+                n = pair_counts[i, j]
+                # Both need at least 2 observations: the covariance divides by
+                # `n - 1`, and the correlation needs a variance.
+                if n >= max(min_count, 2):
+                    mean_i = sums_i[i, j] / n
+                    mean_j = sums_j[i, j] / n
+                    if corr:
+                        # Compute variances using pairwise statistics
+                        var_i = sums_sq_i[i, j] / n - mean_i * mean_i
+                        var_j = sums_sq_j[i, j] / n - mean_j * mean_j
+
+                        # A variance is never negative; rounding can still take
+                        # these below zero on a near-constant window. Clamping
+                        # means such a window yields NaN below rather than a
+                        # correlation built on a negative variance — two of which
+                        # multiply to a positive product and would pass a guard on
+                        # the product alone.
+                        var_i = max(var_i, 0.0)
+                        var_j = max(var_j, 0.0)
+
+                        cov = prods[i, j] / n - mean_i * mean_j
+
+                        if var_i > 0 and var_j > 0:
+                            corr_ij = cov / np.sqrt(var_i * var_j)
+                            # A window of exactly two observations is perfectly
+                            # correlated, and rounding can put the quotient a few
+                            # ulps outside [-1, 1] — `test_correlation_bounds`
+                            # catches it without this. `np.corrcoef`, the
+                            # documented counterpart of these matrix functions,
+                            # clips for the same reason; this runs after the
+                            # variance clamp above, so a degenerate window still
+                            # yields NaN rather than a clipped value. `move_corr`
+                            # in `moving.py` is unclipped, but not as a deliberate
+                            # counterpart to this: #758 left bounding it as a
+                            # separate design call and was then closed, so whether
+                            # it should be bounded is still open.
+                            out[t, i, j] = min(max(corr_ij, -1.0), 1.0)
+                        else:
+                            out[t, i, j] = np.nan
+                    else:
+                        # Unbiased covariance with ddof=1 using pairwise statistics
+                        out[t, i, j] = (prods[i, j] / n - mean_i * mean_j) * n / (n - 1)
+                else:
+                    out[t, i, j] = np.nan
+
+        if not corr:
+            # The diagonal is a variance, so it can't be negative; off-diagonal
+            # covariances legitimately can be. Kept out of the loop above so that
+            # loop stays free of an `i == j` branch.
+            for i in range(n_vars):
+                if out[t, i, i] < 0.0:
+                    out[t, i, i] = 0.0
+
+
 @ndmovematrix.wrap(
     signature=(
         float_loops(lambda T, R: (T[:, :], int64, int64, R[:, :, :])),
@@ -169,106 +295,7 @@ def move_corrmatrix(a, window, min_count, out):
     - 3D: (batch=5, obs=100, vars=3) -> (5, 100, 3, 3)
     - 4D: (2, 5, 100, 3) -> (2, 5, 100, 3, 3)
     """
-    n_obs = a.shape[0]
-    n_vars = a.shape[1]
-    min_count = max(min_count, 1)
-
-    # Each variable is offset by the mean of its first `min(window, min_count)`
-    # observations, and the accumulators run in float64. Correlation is invariant
-    # to a per-variable offset, so this changes nothing in exact arithmetic, but it
-    # keeps the significant digits: the sums below scale with the square of the
-    # values, so on data sitting far from zero the final subtraction is nearly all
-    # cancellation. See the module comment for why this particular offset.
-    shift = _leading_rows_shift(a, min(window, min_count))
-
-    # Initialize pairwise statistics - each (i,j) pair tracks its own statistics
-    # to ensure all moments are computed over the same set of observations
-    sums_i = np.zeros((n_vars, n_vars), dtype=np.float64)
-    sums_j = np.zeros((n_vars, n_vars), dtype=np.float64)
-    sums_sq_i = np.zeros((n_vars, n_vars), dtype=np.float64)
-    sums_sq_j = np.zeros((n_vars, n_vars), dtype=np.float64)
-    prods = np.zeros((n_vars, n_vars), dtype=np.float64)
-    pair_counts = np.zeros((n_vars, n_vars), dtype=np.int64)
-
-    for t in range(n_obs):
-        # Remove old values when window slides
-        if t >= window:
-            for i in range(n_vars):
-                old_val_i = np.float64(a[t - window, i]) - shift[i]
-                if np.isnan(old_val_i):
-                    continue
-                for j in range(n_vars):
-                    old_val_j = np.float64(a[t - window, j]) - shift[j]
-                    if np.isnan(old_val_j):
-                        continue
-                    # Only update pairwise statistics for observations where BOTH are valid
-                    sums_i[i, j] -= old_val_i
-                    sums_j[i, j] -= old_val_j
-                    sums_sq_i[i, j] -= old_val_i * old_val_i
-                    sums_sq_j[i, j] -= old_val_j * old_val_j
-                    prods[i, j] -= old_val_i * old_val_j
-                    pair_counts[i, j] -= 1
-
-        # Add new values
-        for i in range(n_vars):
-            new_val_i = np.float64(a[t, i]) - shift[i]
-            if np.isnan(new_val_i):
-                continue
-            for j in range(n_vars):
-                new_val_j = np.float64(a[t, j]) - shift[j]
-                if np.isnan(new_val_j):
-                    continue
-                # Only update pairwise statistics for observations where BOTH are valid
-                sums_i[i, j] += new_val_i
-                sums_j[i, j] += new_val_j
-                sums_sq_i[i, j] += new_val_i * new_val_i
-                sums_sq_j[i, j] += new_val_j * new_val_j
-                prods[i, j] += new_val_i * new_val_j
-                pair_counts[i, j] += 1
-
-        # Compute correlation matrix for current window
-        for i in range(n_vars):
-            for j in range(n_vars):
-                n = pair_counts[i, j]
-                # Need at least 2 observations for correlation (to compute variance)
-                if n >= max(min_count, 2):
-                    mean_i = sums_i[i, j] / n
-                    mean_j = sums_j[i, j] / n
-
-                    # Compute variances using pairwise statistics
-                    var_i = sums_sq_i[i, j] / n - mean_i * mean_i
-                    var_j = sums_sq_j[i, j] / n - mean_j * mean_j
-
-                    # A variance is never negative; rounding can still take these
-                    # below zero on a near-constant window. Clamping means such a
-                    # window yields NaN below rather than a correlation built on a
-                    # negative variance — two of which multiply to a positive
-                    # product and would pass a guard on the product alone.
-                    var_i = max(var_i, 0.0)
-                    var_j = max(var_j, 0.0)
-
-                    # Compute covariance using pairwise statistics
-                    cov = prods[i, j] / n - mean_i * mean_j
-
-                    # Compute correlation
-                    if var_i > 0 and var_j > 0:
-                        corr = cov / np.sqrt(var_i * var_j)
-                        # A window of exactly two observations is perfectly
-                        # correlated, and rounding can put the quotient a few
-                        # ulps outside [-1, 1] — `test_correlation_bounds`
-                        # catches it without this. `np.corrcoef`, the documented
-                        # counterpart of these matrix functions, clips for the
-                        # same reason; this runs after the variance clamp above,
-                        # so a degenerate window still yields NaN rather than a
-                        # clipped value. `move_corr` in `moving.py` is unclipped,
-                        # but not as a deliberate counterpart to this: #758 left
-                        # bounding it as a separate design call and was then
-                        # closed, so whether it should be bounded is still open.
-                        out[t, i, j] = min(max(corr, -1.0), 1.0)
-                    else:
-                        out[t, i, j] = np.nan
-                else:
-                    out[t, i, j] = np.nan
+    _move_matrix_impl(a, window, min_count, out, True)
 
 
 @ndmovematrix.wrap(
@@ -294,74 +321,121 @@ def move_covmatrix(a, window, min_count, out):
     - 3D: (batch=5, obs=100, vars=3) -> (5, 100, 3, 3)
     - 4D: (2, 5, 100, 3) -> (2, 5, 100, 3, 3)
     """
+    _move_matrix_impl(a, window, min_count, out, False)
+
+
+@njit(error_model="numpy", inline="always")
+def _move_exp_matrix_impl(a, alpha, min_weight, out, corr):
+    """`move_exp_nancorrmatrix`, or `move_exp_nancovmatrix` when `corr` is false."""
     n_obs = a.shape[0]
     n_vars = a.shape[1]
-    min_count = max(min_count, 1)
 
-    # See `move_corrmatrix` — covariance is invariant to a per-variable offset too.
-    shift = _leading_rows_shift(a, min(window, min_count))
+    # Same cancellation problem as `_move_matrix_impl`, same remedy. There's no
+    # window to average over here, so the offset is each variable's first
+    # non-NaN observation.
+    shift = _first_observation_shift(a)
 
-    # Initialize pairwise statistics - each (i,j) pair tracks its own statistics
-    # to ensure all moments are computed over the same set of observations
+    # Initialize pairwise statistics - each (i,j) pair tracks its own statistics.
+    # This is necessary for consistency with non-matrix exponential functions.
+    # Only the correlation needs the sums of squares; see `_move_matrix_impl` for
+    # why the covariance aliases them rather than allocating.
     sums_i = np.zeros((n_vars, n_vars), dtype=np.float64)
     sums_j = np.zeros((n_vars, n_vars), dtype=np.float64)
+    sums_sq_i = np.zeros((n_vars, n_vars), dtype=np.float64) if corr else sums_i
+    sums_sq_j = np.zeros((n_vars, n_vars), dtype=np.float64) if corr else sums_j
     prods = np.zeros((n_vars, n_vars), dtype=np.float64)
-    pair_counts = np.zeros((n_vars, n_vars), dtype=np.int64)
+    # accumulated alpha weights
+    pair_weights = np.zeros((n_vars, n_vars), dtype=np.float64)
+    # decayed count of valid pairs
+    pair_sum_weights = np.zeros((n_vars, n_vars), dtype=np.float64)
+    # decayed sum of squared weights
+    pair_sum_weights_sq = np.zeros((n_vars, n_vars), dtype=np.float64)
 
     for t in range(n_obs):
-        # Remove old values when window slides
-        if t >= window:
-            for i in range(n_vars):
-                old_val_i = np.float64(a[t - window, i]) - shift[i]
-                if np.isnan(old_val_i):
-                    continue
-                for j in range(n_vars):
-                    old_val_j = np.float64(a[t - window, j]) - shift[j]
-                    if np.isnan(old_val_j):
-                        continue
-                    # Only update pairwise statistics for observations where BOTH are valid
-                    sums_i[i, j] -= old_val_i
-                    sums_j[i, j] -= old_val_j
-                    prods[i, j] -= old_val_i * old_val_j
-                    pair_counts[i, j] -= 1
+        alpha_t = alpha[t]
+        decay = 1.0 - alpha_t
 
-        # Add new values
+        # Apply exponential decay to all pairwise statistics
+        sums_i *= decay
+        sums_j *= decay
+        if corr:
+            sums_sq_i *= decay
+            sums_sq_j *= decay
+        prods *= decay
+        pair_weights *= decay
+        pair_sum_weights *= decay
+        pair_sum_weights_sq *= decay**2
+
+        # Add new values - track pairwise statistics for consistency
         for i in range(n_vars):
             new_val_i = np.float64(a[t, i]) - shift[i]
             if np.isnan(new_val_i):
                 continue
+
             for j in range(n_vars):
                 new_val_j = np.float64(a[t, j]) - shift[j]
                 if np.isnan(new_val_j):
                     continue
-                # Only update pairwise statistics for observations where BOTH are valid
+
+                # Only update pairwise statistics if BOTH values are non-NaN (consistent with non-matrix functions)
                 sums_i[i, j] += new_val_i
                 sums_j[i, j] += new_val_j
+                if corr:
+                    sums_sq_i[i, j] += new_val_i * new_val_i
+                    sums_sq_j[i, j] += new_val_j * new_val_j
                 prods[i, j] += new_val_i * new_val_j
-                pair_counts[i, j] += 1
+                pair_weights[i, j] += alpha_t
+                pair_sum_weights[i, j] += 1.0
+                pair_sum_weights_sq[i, j] += 1.0
 
-        # Compute covariance matrix for current window
+        # Compute the matrix for the current time step
         for i in range(n_vars):
             for j in range(n_vars):
-                n = pair_counts[i, j]
-                if n >= min_count:
-                    if n > 1:
-                        # Unbiased covariance with ddof=1 using pairwise statistics
-                        mean_i = sums_i[i, j] / n
-                        mean_j = sums_j[i, j] / n
-                        out[t, i, j] = (prods[i, j] / n - mean_i * mean_j) * n / (n - 1)
+                bias = (
+                    1 - pair_sum_weights_sq[i, j] / (pair_sum_weights[i, j] ** 2)
+                    if pair_sum_weights[i, j] > 0
+                    else 0.0
+                )
+
+                if pair_weights[i, j] >= min_weight and bias > 0:
+                    n = pair_sum_weights[i, j]
+                    mean_i = sums_i[i, j] / n
+                    mean_j = sums_j[i, j] / n
+
+                    cov_biased = (prods[i, j] / n) - (mean_i * mean_j)
+
+                    if corr:
+                        var_i_biased = (sums_sq_i[i, j] / n) - (mean_i * mean_i)
+                        var_j_biased = (sums_sq_j[i, j] / n) - (mean_j * mean_j)
+
+                        # Apply bias correction
+                        var_i = var_i_biased / bias
+                        var_j = var_j_biased / bias
+                        cov = cov_biased / bias
+
+                        # See `_move_matrix_impl` — a variance can't be negative,
+                        # and guarding the product alone lets two negative ones
+                        # through.
+                        var_i = max(var_i, 0.0)
+                        var_j = max(var_j, 0.0)
+
+                        if var_i > 0 and var_j > 0:
+                            corr_ij = cov / np.sqrt(var_i * var_j)
+                            # Clipped for the reason given in `_move_matrix_impl`.
+                            out[t, i, j] = min(max(corr_ij, -1.0), 1.0)
+                        else:
+                            out[t, i, j] = np.nan
                     else:
-                        # n == 1, covariance is undefined (requires at least 2 points)
-                        out[t, i, j] = np.nan
+                        # Apply bias correction
+                        out[t, i, j] = cov_biased / bias
                 else:
                     out[t, i, j] = np.nan
 
-        # The diagonal is a variance, so it can't be negative; off-diagonal
-        # covariances legitimately can be. Kept out of the loop above so that
-        # loop stays free of an `i == j` branch.
-        for i in range(n_vars):
-            if out[t, i, i] < 0.0:
-                out[t, i, i] = 0.0
+        if not corr:
+            # See `_move_matrix_impl` — the diagonal is a variance, so never negative.
+            for i in range(n_vars):
+                if out[t, i, i] < 0.0:
+                    out[t, i, i] = 0.0
 
 
 @ndmoveexpmatrix.wrap(
@@ -389,128 +463,7 @@ def move_exp_nancorrmatrix(a, alpha, min_weight, out):
     - 3D: (batch=5, obs=100, vars=3) -> (5, 100, 3, 3)
     - 4D: (2, 5, 100, 3) -> (2, 5, 100, 3, 3)
     """
-    n_obs = a.shape[0]
-    n_vars = a.shape[1]
-
-    # Same cancellation problem as `move_corrmatrix`, same remedy. There's no
-    # window to average over here, so the offset is each variable's first
-    # non-NaN observation.
-    shift = _first_observation_shift(a)
-
-    # Initialize pairwise statistics - each (i,j) pair tracks its own statistics
-    # This is necessary for consistency with non-matrix exponential functions
-    sums_i = np.zeros(
-        (n_vars, n_vars), dtype=np.float64
-    )  # sum of variable i for pair (i,j)
-    sums_j = np.zeros(
-        (n_vars, n_vars), dtype=np.float64
-    )  # sum of variable j for pair (i,j)
-    sums_sq_i = np.zeros(
-        (n_vars, n_vars), dtype=np.float64
-    )  # sum of squares of variable i for pair (i,j)
-    sums_sq_j = np.zeros(
-        (n_vars, n_vars), dtype=np.float64
-    )  # sum of squares of variable j for pair (i,j)
-    prods = np.zeros(
-        (n_vars, n_vars), dtype=np.float64
-    )  # sum of products for pair (i,j)
-    pair_weights = np.zeros(
-        (n_vars, n_vars), dtype=np.float64
-    )  # accumulated alpha weights
-    pair_sum_weights = np.zeros(
-        (n_vars, n_vars), dtype=np.float64
-    )  # count of valid pairs
-    pair_sum_weights_sq = np.zeros(
-        (n_vars, n_vars), dtype=np.float64
-    )  # sum of squared weights
-
-    for t in range(n_obs):
-        alpha_t = alpha[t]
-        decay = 1.0 - alpha_t
-
-        # Apply exponential decay to all pairwise statistics
-        sums_i *= decay
-        sums_j *= decay
-        sums_sq_i *= decay
-        sums_sq_j *= decay
-        prods *= decay
-        pair_weights *= decay
-        pair_sum_weights *= decay
-        pair_sum_weights_sq *= decay**2
-
-        # Add new values - track pairwise statistics for consistency
-        for i in range(n_vars):
-            new_val_i = np.float64(a[t, i]) - shift[i]
-            if np.isnan(new_val_i):
-                continue
-
-            for j in range(n_vars):
-                new_val_j = np.float64(a[t, j]) - shift[j]
-                if np.isnan(new_val_j):
-                    continue
-
-                # Only update pairwise statistics if BOTH values are non-NaN (consistent with non-matrix functions)
-                sums_i[i, j] += new_val_i
-                sums_j[i, j] += new_val_j
-                sums_sq_i[i, j] += new_val_i * new_val_i
-                sums_sq_j[i, j] += new_val_j * new_val_j
-                prods[i, j] += new_val_i * new_val_j
-                pair_weights[i, j] += alpha_t
-                pair_sum_weights[i, j] += 1.0
-                pair_sum_weights_sq[i, j] += 1.0
-
-        # Compute correlation matrix for current time step
-        for i in range(n_vars):
-            for j in range(n_vars):
-                # Use pairwise statistics for each (i,j) combination
-                bias = (
-                    1 - pair_sum_weights_sq[i, j] / (pair_sum_weights[i, j] ** 2)
-                    if pair_sum_weights[i, j] > 0
-                    else 0.0
-                )
-
-                if pair_weights[i, j] >= min_weight and bias > 0:
-                    # Compute correlation using pairwise statistics
-                    n = pair_sum_weights[i, j]
-                    mean_i = sums_i[i, j] / n
-                    mean_j = sums_j[i, j] / n
-
-                    # Compute variances (biased)
-                    var_i_biased = (sums_sq_i[i, j] / n) - (mean_i * mean_i)
-                    var_j_biased = (sums_sq_j[i, j] / n) - (mean_j * mean_j)
-
-                    # Compute covariance (biased)
-                    cov_biased = (prods[i, j] / n) - (mean_i * mean_j)
-
-                    # Apply bias correction
-                    var_i = var_i_biased / bias
-                    var_j = var_j_biased / bias
-                    cov = cov_biased / bias
-
-                    # See `move_corrmatrix` — a variance can't be negative, and
-                    # guarding the product alone lets two negative ones through.
-                    var_i = max(var_i, 0.0)
-                    var_j = max(var_j, 0.0)
-
-                    # Compute correlation
-                    if var_i > 0 and var_j > 0:
-                        corr = cov / np.sqrt(var_i * var_j)
-                        # A window of exactly two observations is perfectly
-                        # correlated, and rounding can put the quotient a few
-                        # ulps outside [-1, 1] — `test_correlation_bounds`
-                        # catches it without this. `np.corrcoef`, the documented
-                        # counterpart of these matrix functions, clips for the
-                        # same reason; this runs after the variance clamp above,
-                        # so a degenerate window still yields NaN rather than a
-                        # clipped value. `move_corr` in `moving.py` is unclipped,
-                        # but not as a deliberate counterpart to this: #758 left
-                        # bounding it as a separate design call and was then
-                        # closed, so whether it should be bounded is still open.
-                        out[t, i, j] = min(max(corr, -1.0), 1.0)
-                    else:
-                        out[t, i, j] = np.nan
-                else:
-                    out[t, i, j] = np.nan
+    _move_exp_matrix_impl(a, alpha, min_weight, out, True)
 
 
 @ndmoveexpmatrix.wrap(
@@ -538,89 +491,4 @@ def move_exp_nancovmatrix(a, alpha, min_weight, out):
     - 3D: (batch=5, obs=100, vars=3) -> (5, 100, 3, 3)
     - 4D: (2, 5, 100, 3) -> (2, 5, 100, 3, 3)
     """
-    n_obs = a.shape[0]
-    n_vars = a.shape[1]
-
-    # See `move_exp_nancorrmatrix`.
-    shift = _first_observation_shift(a)
-
-    # Initialize pairwise statistics - each (i,j) pair tracks its own statistics
-    # This is necessary for consistency with non-matrix exponential functions
-    sums_i = np.zeros(
-        (n_vars, n_vars), dtype=np.float64
-    )  # sum of variable i for pair (i,j)
-    sums_j = np.zeros(
-        (n_vars, n_vars), dtype=np.float64
-    )  # sum of variable j for pair (i,j)
-    prods = np.zeros(
-        (n_vars, n_vars), dtype=np.float64
-    )  # sum of products for pair (i,j)
-    pair_weights = np.zeros(
-        (n_vars, n_vars), dtype=np.float64
-    )  # accumulated alpha weights
-    pair_sum_weights = np.zeros(
-        (n_vars, n_vars), dtype=np.float64
-    )  # count of valid pairs
-    pair_sum_weights_sq = np.zeros(
-        (n_vars, n_vars), dtype=np.float64
-    )  # sum of squared weights
-
-    for t in range(n_obs):
-        alpha_t = alpha[t]
-        decay = 1.0 - alpha_t
-
-        # Apply exponential decay to all pairwise statistics
-        sums_i *= decay
-        sums_j *= decay
-        prods *= decay
-        pair_weights *= decay
-        pair_sum_weights *= decay
-        pair_sum_weights_sq *= decay**2
-
-        # Add new values - track pairwise statistics for consistency
-        for i in range(n_vars):
-            new_val_i = np.float64(a[t, i]) - shift[i]
-            if np.isnan(new_val_i):
-                continue
-
-            for j in range(n_vars):
-                new_val_j = np.float64(a[t, j]) - shift[j]
-                if np.isnan(new_val_j):
-                    continue
-
-                # Only update pairwise statistics if BOTH values are non-NaN (consistent with non-matrix functions)
-                sums_i[i, j] += new_val_i
-                sums_j[i, j] += new_val_j
-                prods[i, j] += new_val_i * new_val_j
-                pair_weights[i, j] += alpha_t
-                pair_sum_weights[i, j] += 1.0
-                pair_sum_weights_sq[i, j] += 1.0
-
-        # Compute covariance matrix for current time step
-        for i in range(n_vars):
-            for j in range(n_vars):
-                # Check if we have sufficient weight for a meaningful covariance calculation
-                bias = (
-                    1 - pair_sum_weights_sq[i, j] / (pair_sum_weights[i, j] ** 2)
-                    if pair_sum_weights[i, j] > 0
-                    else 0.0
-                )
-
-                if pair_weights[i, j] >= min_weight and bias > 0:
-                    # Compute covariance using pairwise statistics
-                    n = pair_sum_weights[i, j]
-                    mean_i = sums_i[i, j] / n
-                    mean_j = sums_j[i, j] / n
-
-                    # Compute biased covariance
-                    cov_biased = (prods[i, j] / n) - mean_i * mean_j
-
-                    # Apply bias correction
-                    out[t, i, j] = cov_biased / bias
-                else:
-                    out[t, i, j] = np.nan
-
-        # See `move_covmatrix` — the diagonal is a variance, so never negative.
-        for i in range(n_vars):
-            if out[t, i, i] < 0.0:
-                out[t, i, i] = 0.0
+    _move_exp_matrix_impl(a, alpha, min_weight, out, False)
