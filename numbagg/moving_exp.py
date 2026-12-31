@@ -175,69 +175,20 @@ def move_exp_nanstd(
     _move_exp_nanvar_impl(a, alpha, min_weight, out, True)
 
 
-@ndmoveexp.wrap(float_loops(lambda T, R: (T[:], T[:], R[:], R, R[:])))
-def move_exp_nancov(
-    a1: FloatArrayT,
-    a2: FloatArrayT,
-    alpha: FloatArray,
-    min_weight: float,
-    out: FloatArrayT,
-) -> None:
+# `move_exp_nancov` and `move_exp_nancorr` share this kernel with a `corr` flag, the
+# same way `move_exp_nanvar` and `move_exp_nanstd` share `_move_exp_nanvar_impl`.
+@njit(error_model="numpy", inline="always")
+def _move_exp_nancov_impl(a1, a2, alpha, min_weight, out, corr):
+    """`move_exp_nancov`, or `move_exp_nancorr` when `corr` is true."""
     N: int = len(a1)
 
     # mean1: decayed mean of the sequence values for a1.
     # mean2: decayed mean of the sequence values for a2.
     # sum_dev1_dev2: decayed sum of the product of the deviations from the means.
+    # sum_sq_dev1, sum_sq_dev2: decayed sums of each one's squared deviations, which
+    #   only the correlation needs.
     # sum_weight: decayed count of non-missing values observed so far in the sequence.
     # sum_weight_2: decayed sum of the (already-decayed) weights of non-missing values.
-    mean1 = mean2 = sum_dev1_dev2 = sum_weight = sum_weight_2 = weight = 0.0
-
-    for i in range(N):
-        a1_i = out.dtype.type(a1[i])
-        a2_i = out.dtype.type(a2[i])
-        alpha_i = alpha[i]
-        decay = 1.0 - alpha_i
-
-        # decay the values
-        sum_dev1_dev2 *= decay
-        sum_weight *= decay
-        sum_weight_2 *= decay**2
-        weight *= decay
-
-        if not (np.isnan(a1_i) or np.isnan(a2_i)):
-            prior_weight = sum_weight
-            sum_weight += 1
-            sum_weight_2 += 1
-            weight += alpha_i
-            # (explained in `move_exp_nanvar`)
-            delta1 = a1_i - mean1
-            delta2 = a2_i - mean2
-            weight_reciprocal = 1.0 / sum_weight
-            mean1 += delta1 * weight_reciprocal
-            mean2 += delta2 * weight_reciprocal
-            sum_dev1_dev2 += delta1 * (delta2 * (prior_weight * weight_reciprocal))
-
-        cov_biased = sum_dev1_dev2 / sum_weight
-
-        # Adjust for the bias. (explained in `move_exp_nanvar`)
-        bias = 1 - sum_weight_2 / (sum_weight**2)
-
-        if weight >= min_weight and bias > 0 and np.isfinite(cov_biased):
-            out[i] = cov_biased / bias
-        else:
-            out[i] = np.nan
-
-
-@ndmoveexp.wrap(float_loops(lambda T, R: (T[:], T[:], R[:], R, R[:])))
-def move_exp_nancorr(
-    a1: FloatArrayT,
-    a2: FloatArrayT,
-    alpha: FloatArray,
-    min_weight: float,
-    out: FloatArrayT,
-) -> None:
-    N: int = len(a1)
-
     mean1 = mean2 = sum_weight = sum_weight_2 = weight = 0.0
     sum_dev1_dev2 = sum_sq_dev1 = sum_sq_dev2 = 0.0
 
@@ -247,9 +198,11 @@ def move_exp_nancorr(
         alpha_i = alpha[i]
         decay = 1.0 - alpha_i
 
+        # decay the values
         sum_dev1_dev2 *= decay
-        sum_sq_dev1 *= decay
-        sum_sq_dev2 *= decay
+        if corr:
+            sum_sq_dev1 *= decay
+            sum_sq_dev2 *= decay
         sum_weight *= decay
         sum_weight_2 *= decay**2
         weight *= decay
@@ -267,23 +220,54 @@ def move_exp_nancorr(
             mean2 += delta2 * weight_reciprocal
             scale = prior_weight * weight_reciprocal
             sum_dev1_dev2 += delta1 * (delta2 * scale)
-            sum_sq_dev1 += delta1 * (delta1 * scale)
-            sum_sq_dev2 += delta2 * (delta2 * scale)
+            if corr:
+                sum_sq_dev1 += delta1 * (delta1 * scale)
+                sum_sq_dev2 += delta2 * (delta2 * scale)
 
-        # The bias cancels out, so we don't need to adjust for it
-
-        # TODO: we don't need to compute this for the output, but if we don't, then we
-        # get an error around numerical precision that causes us to produce values when
-        # we shouldn't. Would be good to be able to remove it. (This is well-tested, so
-        # if we can remove it while passing tests, then we can.)
+        # Adjust for the bias. (explained in `move_exp_nanvar`)
+        #
+        # The bias cancels out of the correlation, but it still needs this. TODO: if
+        # we don't compute it, then we get an error around numerical precision that
+        # causes us to produce values when we shouldn't. Would be good to be able to
+        # remove it. (This is well-tested, so if we can remove it while passing tests,
+        # then we can.)
         bias = 1 - sum_weight_2 / (sum_weight**2)
 
-        if weight >= min_weight and bias > 0:
-            denominator = np.sqrt(sum_sq_dev1 * sum_sq_dev2)
-            # An overflow to infinity would otherwise give a correlation of zero.
-            if 0 < denominator < np.inf:
-                out[i] = sum_dev1_dev2 / denominator
+        if corr:
+            if weight >= min_weight and bias > 0:
+                denominator = np.sqrt(sum_sq_dev1 * sum_sq_dev2)
+                # An overflow to infinity would otherwise give a correlation of zero.
+                if 0 < denominator < np.inf:
+                    out[i] = sum_dev1_dev2 / denominator
+                else:
+                    out[i] = np.nan
             else:
                 out[i] = np.nan
         else:
-            out[i] = np.nan
+            cov_biased = sum_dev1_dev2 / sum_weight
+            if weight >= min_weight and bias > 0 and np.isfinite(cov_biased):
+                out[i] = cov_biased / bias
+            else:
+                out[i] = np.nan
+
+
+@ndmoveexp.wrap(float_loops(lambda T, R: (T[:], T[:], R[:], R, R[:])))
+def move_exp_nancov(
+    a1: FloatArrayT,
+    a2: FloatArrayT,
+    alpha: FloatArray,
+    min_weight: float,
+    out: FloatArrayT,
+) -> None:
+    _move_exp_nancov_impl(a1, a2, alpha, min_weight, out, False)
+
+
+@ndmoveexp.wrap(float_loops(lambda T, R: (T[:], T[:], R[:], R, R[:])))
+def move_exp_nancorr(
+    a1: FloatArrayT,
+    a2: FloatArrayT,
+    alpha: FloatArray,
+    min_weight: float,
+    out: FloatArrayT,
+) -> None:
+    _move_exp_nancov_impl(a1, a2, alpha, min_weight, out, True)
