@@ -97,11 +97,12 @@ def nanmean(a, out):
         out[0] = np.nan
 
 
-@ndaggregate.wrap(
-    signature=float_loops(lambda T, R: (T[:], float64, R[:])),
-    supports_ddof=True,
-)
-def nanvar(a: FloatArrayT, ddof: float, out: FloatArrayT) -> None:
+# `nanvar` and `nanstd` share this kernel, and `move_exp_nanvar` and `move_exp_nanstd`
+# share theirs the same way. `inline="always"` lets each gufunc compile `take_sqrt`
+# away, and `error_model="numpy"` matches the gufuncs.
+@njit(error_model="numpy", inline="always")
+def _nanvar_impl(a, ddof, out, take_sqrt):
+    """`nanvar`, or its square root when `take_sqrt` is true."""
     # Running two loops might seem inefficient, but it's 3x faster than a Welford's
     # algorithm. And if we don't compute the mean first, we get numerical instability
     # (which our tests capture so is easy to observe).
@@ -119,7 +120,8 @@ def nanvar(a: FloatArrayT, ddof: float, out: FloatArrayT) -> None:
             if not np.isnan(ai):
                 ai -= amean
                 asum += ai * ai
-        out[0] = asum / (count - ddof)
+        variance = asum / (count - ddof)
+        out[0] = np.sqrt(variance) if take_sqrt else variance
     else:
         out[0] = np.nan
 
@@ -128,23 +130,16 @@ def nanvar(a: FloatArrayT, ddof: float, out: FloatArrayT) -> None:
     signature=float_loops(lambda T, R: (T[:], float64, R[:])),
     supports_ddof=True,
 )
+def nanvar(a: FloatArrayT, ddof: float, out: FloatArrayT) -> None:
+    _nanvar_impl(a, ddof, out, False)
+
+
+@ndaggregate.wrap(
+    signature=float_loops(lambda T, R: (T[:], float64, R[:])),
+    supports_ddof=True,
+)
 def nanstd(a: FloatArrayT, ddof: float, out: FloatArrayT) -> None:
-    asum = 0.0
-    count = 0
-    for ai in a:
-        if not np.isnan(ai):
-            asum += ai
-            count += 1
-    if count > ddof:
-        amean = asum / count
-        asum = 0.0
-        for ai in a:
-            if not np.isnan(ai):
-                ai -= amean
-                asum += ai * ai
-        out[0] = np.sqrt(asum / (count - ddof))
-    else:
-        out[0] = np.nan
+    _nanvar_impl(a, ddof, out, True)
 
 
 @ndreduce.wrap(
@@ -364,6 +359,84 @@ def nanmedian(a: np.ndarray, *, axis: AxisLike | None = None, **kwargs) -> Any:
     return _nanmedian(a, quantiles=0.5, axis=axis, **kwargs)
 
 
+# The correlation and covariance matrices share one kernel with a `corr` flag.
+# `inline="always"` lets each gufunc compile the flag away, and `error_model="numpy"`
+# matches the gufuncs.
+@njit(error_model="numpy", inline="always")
+def _nanmatrix_impl(a, out, corr):
+    """`nancorrmatrix`, or `nancovmatrix` when `corr` is false."""
+    n_vars, n_obs = a.shape
+
+    # Offset each variable by its first non-NaN observation, and accumulate in
+    # float64. See the note above `_first_valid_per_var` for why.
+    shift = _first_valid_per_var(a)
+
+    # Allocate arrays for all pairs - optimized for cache locality. Only the
+    # correlation needs the sums of squares; the covariance points those names at
+    # arrays it already has and never writes through them, which avoids allocating
+    # arrays it doesn't use.
+    sums_i = np.zeros((n_vars, n_vars), dtype=np.float64)
+    sums_j = np.zeros((n_vars, n_vars), dtype=np.float64)
+    sums_sq_i = np.zeros((n_vars, n_vars), dtype=np.float64) if corr else sums_i
+    sums_sq_j = np.zeros((n_vars, n_vars), dtype=np.float64) if corr else sums_j
+    sums_ij = np.zeros((n_vars, n_vars), dtype=np.float64)
+    counts = np.zeros((n_vars, n_vars), dtype=np.int64)
+
+    # Single pass through observations (excellent cache locality)
+    obs = np.empty(n_vars, dtype=np.float64)
+    for k in range(n_obs):
+        # Load entire observation into cache once, offsetting as we go — once per
+        # variable rather than once per pair. NaNs stay NaN through the subtraction.
+        for i in range(n_vars):
+            obs[i] = np.float64(a[i, k]) - shift[i]
+
+        # Process all variable pairs for this observation
+        for i in range(n_vars):
+            val_i = obs[i]
+            if not np.isnan(val_i):
+                for j in range(i, n_vars):  # Only upper triangle
+                    val_j = obs[j]
+                    if not np.isnan(val_j):
+                        sums_i[i, j] += val_i
+                        sums_j[i, j] += val_j
+                        if corr:
+                            sums_sq_i[i, j] += val_i * val_i
+                            sums_sq_j[i, j] += val_j * val_j
+                        sums_ij[i, j] += val_i * val_j
+                        counts[i, j] += 1
+
+    # Compute the final matrix from accumulated statistics
+    for i in range(n_vars):
+        for j in range(i, n_vars):
+            count = counts[i, j]
+            if count > 1:  # Need at least 2 observations
+                mean_i = sums_i[i, j] / count
+                mean_j = sums_j[i, j] / count
+
+                # Covariance (sample covariance with ddof=1)
+                cov = (sums_ij[i, j] / count) - (mean_i * mean_j)
+                cov_unbiased = cov * count / (count - 1)
+
+                if corr:
+                    # Variances (sample variance with ddof=1)
+                    var_i = (sums_sq_i[i, j] / count) - (mean_i * mean_i)
+                    var_j = (sums_sq_j[i, j] / count) - (mean_j * mean_j)
+                    var_i_unbiased = var_i * count / (count - 1)
+                    var_j_unbiased = var_j * count / (count - 1)
+
+                    if var_i_unbiased > 0 and var_j_unbiased > 0:
+                        value = cov_unbiased / np.sqrt(var_i_unbiased * var_j_unbiased)
+                    else:
+                        value = np.nan
+                else:
+                    value = cov_unbiased
+                out[i, j] = value
+                out[j, i] = value  # Symmetric
+            else:
+                out[i, j] = np.nan
+                out[j, i] = np.nan
+
+
 @ndmatrix.wrap(
     signature=(
         float_loops(lambda T, R: (T[:, :], R[:, :])),
@@ -434,71 +507,7 @@ def nancorrmatrix(a: FloatArrayT, out: FloatArrayT) -> None:
     - For other dimension arrangements, transpose your data first
     - axis parameter removed - dimensions are now fixed for consistency
     """
-    n_vars, n_obs = a.shape
-
-    # Offset each variable by its first non-NaN observation, and accumulate in
-    # float64. See the note above `_first_valid_per_var` for why.
-    shift = _first_valid_per_var(a)
-
-    # Allocate arrays for all pairs - optimized for cache locality
-    sums_i = np.zeros((n_vars, n_vars), dtype=np.float64)
-    sums_j = np.zeros((n_vars, n_vars), dtype=np.float64)
-    sums_sq_i = np.zeros((n_vars, n_vars), dtype=np.float64)
-    sums_sq_j = np.zeros((n_vars, n_vars), dtype=np.float64)
-    sums_ij = np.zeros((n_vars, n_vars), dtype=np.float64)
-    counts = np.zeros((n_vars, n_vars), dtype=np.int64)
-
-    # Single pass through observations (excellent cache locality)
-    obs = np.empty(n_vars, dtype=np.float64)
-    for k in range(n_obs):
-        # Load entire observation into cache once, offsetting as we go — once per
-        # variable rather than once per pair. NaNs stay NaN through the subtraction.
-        for i in range(n_vars):
-            obs[i] = np.float64(a[i, k]) - shift[i]
-
-        # Process all variable pairs for this observation
-        for i in range(n_vars):
-            val_i = obs[i]
-            if not np.isnan(val_i):
-                for j in range(i, n_vars):  # Only upper triangle
-                    val_j = obs[j]
-                    if not np.isnan(val_j):
-                        sums_i[i, j] += val_i
-                        sums_j[i, j] += val_j
-                        sums_sq_i[i, j] += val_i * val_i
-                        sums_sq_j[i, j] += val_j * val_j
-                        sums_ij[i, j] += val_i * val_j
-                        counts[i, j] += 1
-
-    # Compute final correlations from accumulated statistics
-    for i in range(n_vars):
-        for j in range(i, n_vars):
-            count = counts[i, j]
-            if count > 1:  # Need at least 2 observations for correlation
-                mean_i = sums_i[i, j] / count
-                mean_j = sums_j[i, j] / count
-
-                # Variances (sample variance with ddof=1)
-                var_i = (sums_sq_i[i, j] / count) - (mean_i * mean_i)
-                var_j = (sums_sq_j[i, j] / count) - (mean_j * mean_j)
-                var_i_unbiased = var_i * count / (count - 1)
-                var_j_unbiased = var_j * count / (count - 1)
-
-                # Covariance (sample covariance with ddof=1)
-                cov = (sums_ij[i, j] / count) - (mean_i * mean_j)
-                cov_unbiased = cov * count / (count - 1)
-
-                # Correlation
-                if var_i_unbiased > 0 and var_j_unbiased > 0:
-                    corr = cov_unbiased / np.sqrt(var_i_unbiased * var_j_unbiased)
-                    out[i, j] = corr
-                    out[j, i] = corr  # Symmetric
-                else:
-                    out[i, j] = np.nan
-                    out[j, i] = np.nan
-            else:
-                out[i, j] = np.nan
-                out[j, i] = np.nan
+    _nanmatrix_impl(a, out, True)
 
 
 @ndmatrix.wrap(
@@ -526,49 +535,4 @@ def nancovmatrix(a: FloatArrayT, out: FloatArrayT) -> None:
     - 3D: (batch=5, vars=3, obs=100) -> (5, 3, 3)
     - 4D: (2, 5, 3, 100) -> (2, 5, 3, 3)
     """
-    n_vars, n_obs = a.shape
-
-    # See `nancorrmatrix` and the note above `_first_valid_per_var`.
-    shift = _first_valid_per_var(a)
-
-    # Allocate arrays for all pairs - optimized for cache locality
-    sums_i = np.zeros((n_vars, n_vars), dtype=np.float64)
-    sums_j = np.zeros((n_vars, n_vars), dtype=np.float64)
-    sums_ij = np.zeros((n_vars, n_vars), dtype=np.float64)
-    counts = np.zeros((n_vars, n_vars), dtype=np.int64)
-
-    # Single pass through observations (excellent cache locality)
-    obs = np.empty(n_vars, dtype=np.float64)
-    for k in range(n_obs):
-        # Load entire observation into cache once, offsetting as we go — see
-        # `nancorrmatrix`.
-        for i in range(n_vars):
-            obs[i] = np.float64(a[i, k]) - shift[i]
-
-        # Process all variable pairs for this observation
-        for i in range(n_vars):
-            val_i = obs[i]
-            if not np.isnan(val_i):
-                for j in range(i, n_vars):  # Only upper triangle
-                    val_j = obs[j]
-                    if not np.isnan(val_j):
-                        sums_i[i, j] += val_i
-                        sums_j[i, j] += val_j
-                        sums_ij[i, j] += val_i * val_j
-                        counts[i, j] += 1
-
-    # Compute final covariances from accumulated statistics
-    for i in range(n_vars):
-        for j in range(i, n_vars):
-            count = counts[i, j]
-            if count > 1:
-                mean_i = sums_i[i, j] / count
-                mean_j = sums_j[i, j] / count
-                # Covariance: E[XY] - E[X]E[Y], scaled to unbiased estimator
-                cov = (sums_ij[i, j] / count) - (mean_i * mean_j)
-                cov_unbiased = cov * count / (count - 1)
-                out[i, j] = cov_unbiased
-                out[j, i] = cov_unbiased  # Symmetric
-            else:
-                out[i, j] = np.nan
-                out[j, i] = np.nan
+    _nanmatrix_impl(a, out, False)
