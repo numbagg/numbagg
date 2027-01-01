@@ -4,6 +4,7 @@ import numpy as np
 from numba import int64, njit
 
 from .decorators import float_loops, ndmoveexpmatrix, ndmovematrix
+from .utils import _first_observation, _first_observation_shift
 
 __all__ = [
     "move_corrmatrix",
@@ -102,16 +103,6 @@ __all__ = [
 
 
 @njit
-def _first_observation(a, k):
-    """First non-NaN observation of variable `k` in `a`, or 0.0 if it has none."""
-    for t in range(a.shape[0]):
-        v = np.float64(a[t, k])
-        if not np.isnan(v):
-            return v
-    return 0.0
-
-
-@njit
 def _leading_rows_shift(a, n_rows):
     """Per-variable mean of the non-NaN values among the first `n_rows` rows of `a`."""
     n_obs, n_vars = a.shape
@@ -133,16 +124,6 @@ def _leading_rows_shift(a, n_rows):
             # this variable needs a non-NaN value of it at or before that time
             # step, so the first one anywhere is the first one already seen.
             shift[k] = _first_observation(a, k)
-    return shift
-
-
-@njit
-def _first_observation_shift(a):
-    """Per-variable first non-NaN observation of `a`, or 0.0 for an all-NaN variable."""
-    n_vars = a.shape[1]
-    shift = np.zeros(n_vars, dtype=np.float64)
-    for k in range(n_vars):
-        shift[k] = _first_observation(a, k)
     return shift
 
 
