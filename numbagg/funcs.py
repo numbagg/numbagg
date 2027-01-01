@@ -17,34 +17,13 @@ from numbagg.decorators import (
     sum_result,
 )
 
-from .utils import AxisLike, FloatArrayT, NumericArray, NumericArrayT
-
-
-# Why `nancorrmatrix` & `nancovmatrix` offset each variable before accumulating:
-#
-# Both build `sum(x*y)` and `sum(x)`, then form the (co)variance as `sum(x*y)/n -
-# mean_x*mean_y`. Both terms scale with the square of the values, so when the
-# values are large relative to their spread the subtraction is almost entirely
-# cancellation. On standard-normal data offset by 1e8, `nancovmatrix` returned
-# -8.04 where the answer is -0.064, and `nancorrmatrix` returned NaN outright
-# (the variances came out non-positive, which the guard below maps to NaN).
-#
-# Covariance and correlation are both invariant to a per-variable offset, so
-# subtracting one changes nothing in exact arithmetic while keeping the
-# accumulated values on the scale of the spread rather than the scale of the data.
-# The accumulators are float64 for the same reason the moving functions promote:
-# a float32 `val_i * val_i` holds only ~7 digits of a number around 1e16.
-@njit
-def _first_valid_per_var(a):
-    """First non-NaN observation of each variable (row), as float64; 0.0 if none."""
-    n_vars = a.shape[0]
-    shift = np.zeros(n_vars, dtype=np.float64)
-    for i in range(n_vars):
-        for k in range(a.shape[1]):
-            if not np.isnan(a[i, k]):
-                shift[i] = np.float64(a[i, k])
-                break
-    return shift
+from .utils import (
+    AxisLike,
+    FloatArrayT,
+    NumericArray,
+    NumericArrayT,
+    _first_observation_shift,
+)
 
 
 @ndaggregate.wrap(signature=dtype_loops(lambda T, R: (T[:], bool_[:])))
@@ -359,6 +338,21 @@ def nanmedian(a: np.ndarray, *, axis: AxisLike | None = None, **kwargs) -> Any:
     return _nanmedian(a, quantiles=0.5, axis=axis, **kwargs)
 
 
+# Why `nancorrmatrix` & `nancovmatrix` offset each variable before accumulating:
+#
+# Both build `sum(x*y)` and `sum(x)`, then form the (co)variance as `sum(x*y)/n -
+# mean_x*mean_y`. Both terms scale with the square of the values, so when the
+# values are large relative to their spread the subtraction is almost entirely
+# cancellation. On standard-normal data offset by 1e8, `nancovmatrix` returned
+# -8.04 where the answer is -0.064, and `nancorrmatrix` returned NaN outright
+# (the variances came out non-positive, which the guard below maps to NaN).
+#
+# Covariance and correlation are both invariant to a per-variable offset, so
+# subtracting one changes nothing in exact arithmetic while keeping the
+# accumulated values on the scale of the spread rather than the scale of the data.
+# The accumulators are float64 for the same reason the moving functions promote:
+# a float32 `val_i * val_i` holds only ~7 digits of a number around 1e16.
+#
 # The correlation and covariance matrices share one kernel with a `corr` flag.
 # `inline="always"` lets each gufunc compile the flag away, and `error_model="numpy"`
 # matches the gufuncs.
@@ -368,8 +362,10 @@ def _nanmatrix_impl(a, out, corr):
     n_vars, n_obs = a.shape
 
     # Offset each variable by its first non-NaN observation, and accumulate in
-    # float64. See the note above `_first_valid_per_var` for why.
-    shift = _first_valid_per_var(a)
+    # float64. See the note above for why. `_first_observation_shift` reads
+    # variables as columns, the layout of the moving matrix functions, so it takes
+    # the transpose.
+    shift = _first_observation_shift(a.T)
 
     # Allocate arrays for all pairs - optimized for cache locality. Only the
     # correlation needs the sums of squares; the covariance points those names at

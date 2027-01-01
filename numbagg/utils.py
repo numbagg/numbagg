@@ -3,6 +3,7 @@ from collections.abc import Sequence
 from typing import Any, Literal, SupportsIndex, TypeAlias, TypeVar
 
 import numpy as np
+from numba import njit
 from numba.core.types import Type
 from numpy.typing import NDArray
 
@@ -73,3 +74,27 @@ def move_axes(arr: NDArray[T], axes: tuple[int, ...]):
     # Calculate the new shape
     new_shape = moved_arr.shape[: -len(axes)] + (final_axis,)
     return moved_arr.reshape(new_shape)
+
+
+@njit
+def _first_observation(a, k):
+    """First non-NaN observation of variable (column) `k` in `a`, or 0.0 if none."""
+    for t in range(a.shape[0]):
+        v = np.float64(a[t, k])
+        if not np.isnan(v):
+            return v
+    return 0.0
+
+
+@njit
+def _first_observation_shift(a):
+    """Per-variable first non-NaN observation of `a`, or 0.0 for an all-NaN variable.
+
+    `a` is `(obs, vars)`. The matrix kernels offset each variable by this before
+    accumulating; see the notes in `moving_matrix.py` and above `_nanmatrix_impl`.
+    """
+    n_vars = a.shape[1]
+    shift = np.zeros(n_vars, dtype=np.float64)
+    for k in range(n_vars):
+        shift[k] = _first_observation(a, k)
+    return shift
